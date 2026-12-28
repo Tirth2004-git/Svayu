@@ -1,0 +1,519 @@
+import {
+  Activity,
+  Bell,
+  Building2,
+  Check,
+  ClipboardList,
+  Clock,
+  Droplets,
+  FileText,
+  Home,
+  Menu,
+  PhoneCall,
+  Pill,
+  Shield,
+  Stethoscope,
+  User,
+  Users,
+  Utensils,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AssistantView } from './components/AssistantView';
+import { AdminView, DoctorView } from './components/DoctorAdminViews';
+import { FamilyView } from './components/FamilyView';
+import { HomeView } from './components/HomeView';
+import { HospitalsView } from './components/HospitalsView';
+import { MedicinesView } from './components/MedicinesView';
+import { NutritionView } from './components/NutritionView';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { ProfileView } from './components/ProfileView';
+import { RemindersView } from './components/RemindersView';
+import { ReportsView } from './components/ReportsView';
+import { SummaryView } from './components/SummaryView';
+import { TimelineView } from './components/TimelineView';
+import { VitalsView } from './components/VitalsView';
+import { useReminderEngine } from './hooks/useReminderEngine';
+import { apiFetch } from './lib/api';
+import { LANGUAGES, T } from './lib/i18n';
+import { NOTIF_TEXT } from './lib/notifications';
+import type { AuthUser, DashboardPayload, Language, NavSection } from './types';
+
+const EMPTY_DATA: DashboardPayload = {
+  profile: {
+    id: 'patient-primary',
+    fullName: '',
+    age: 34,
+    sex: 'male',
+    bloodGroup: '',
+    district: 'Ahmedabad',
+    phone: '',
+    heightCm: null,
+    weightKg: null,
+    allergies: [],
+    existingConditions: [],
+    emergencyContactName: '',
+    emergencyContactPhone: '108',
+    doctorAccessConsent: true,
+    shareReportsConsent: true,
+    analyticsConsent: false,
+    language: 'en',
+    updatedAt: '',
+  },
+  symptomHistory: [],
+  medicalReports: [],
+  medicines: [],
+  medicationLogs: [],
+  foodLogs: [],
+  dietPlans: [],
+  vitals: [],
+  timelineEvents: [],
+  doctorSummaries: [],
+  dietReminders: [],
+  dietReminderLogs: [],
+  waterConfig: {
+    patientId: 'patient-primary',
+    enabled: true,
+    intervalMinutes: 120,
+    startTime: '07:00',
+    endTime: '21:00',
+    dailyGoalGlasses: 8,
+    glassMl: 250,
+    updatedAt: '',
+  },
+  waterLogs: [],
+  notificationPrefs: {
+    patientId: 'patient-primary',
+    medicineChannelEnabled: true,
+    dietChannelEnabled: true,
+    waterChannelEnabled: true,
+    medicineSound: 'bell',
+    dietSound: 'chime',
+    waterSound: 'drop',
+    vibrationEnabled: true,
+    voiceEnabled: true,
+    missedAlertAfterMinutes: 30,
+    defaultSnoozeMinutes: 10,
+    timezone: 'Asia/Kolkata',
+    language: 'en',
+    updatedAt: '',
+  },
+};
+
+const SIDEBAR_ITEMS: Array<{ id: NavSection; icon: typeof Home }> = [
+  { id: 'home', icon: Home },
+  { id: 'assistant', icon: Stethoscope },
+  { id: 'vitals', icon: Activity },
+  { id: 'reports', icon: FileText },
+  { id: 'medicines', icon: Pill },
+  { id: 'reminders', icon: Bell },
+  { id: 'family', icon: Users },
+  { id: 'nutrition', icon: Utensils },
+  { id: 'hospitals', icon: Building2 },
+  { id: 'timeline', icon: Clock },
+  { id: 'summary', icon: ClipboardList },
+  { id: 'profile', icon: User },
+  { id: 'doctor', icon: Stethoscope },
+  { id: 'admin', icon: Shield },
+];
+
+export default function App() {
+  const [language, setLanguage] = useState<Language>('en');
+  const [active, setActive] = useState<NavSection>('home');
+  const [hospitalSpecialtyHint, setHospitalSpecialtyHint] = useState('all');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [data, setData] = useState<DashboardPayload>(EMPTY_DATA);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loadError, setLoadError] = useState('');
+
+  const t = T[language];
+
+  const loadDashboard = useCallback(async () => {
+    try {
+      const res = await apiFetch<DashboardPayload>('/api/patient/dashboard');
+      setData(res);
+      setLoadError('');
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load health records');
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const { activeAlerts, performAction, dismissAlert } = useReminderEngine(data, loadDashboard);
+  const alertCopy = NOTIF_TEXT[data.notificationPrefs?.language || language];
+
+  const navigate = (section: NavSection, specialtyHint?: string) => {
+    if (specialtyHint) setHospitalSpecialtyHint(specialtyHint);
+    setActive(section);
+    setDrawerOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  return (
+    <div className="min-h-screen bg-[#f6faf7] text-[#112217] flex">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-[#dce6df] sticky top-0 h-screen no-print">
+        <div className="px-6 py-5 border-b border-[#dce6df]">
+          <button
+            type="button"
+            onClick={() => navigate('home')}
+            className="flex items-center gap-2.5 text-left cursor-pointer"
+          >
+            <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg" />
+            <span className="text-xl font-bold tracking-tight text-[#0e3a20] whitespace-nowrap">
+              {t.brand}
+            </span>
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+          {SIDEBAR_ITEMS.map(({ id, icon: Icon }) => {
+            const isActive = active === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => navigate(id)}
+                className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-[#dcfce7]/80 text-[#0e3a20]'
+                    : 'text-[#4b6353] hover:bg-[#f6faf7] hover:text-[#112217]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#15803d]' : ''}`} />
+                <span className="truncate">{t.nav[id]}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#dce6df] space-y-3">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-[#f0fdf4] rounded-xl border border-[#dce6df]">
+            {LANGUAGES.map((l) => (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => setLanguage(l.code)}
+                className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                  language === l.code ? 'bg-white text-[#0e3a20]' : 'text-[#4b6353]'
+                }`}
+              >
+                {l.code === 'en' ? 'EN' : l.code === 'gu' ? 'ગુ' : 'हि'}
+              </button>
+            ))}
+          </div>
+
+          <a
+            href="tel:108"
+            className="w-full min-h-[44px] rounded-xl bg-red-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-red-700 transition-colors"
+          >
+            <PhoneCall className="w-4 h-4" />
+            <span>{t.emergencyBtn}</span>
+          </a>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Compact Mobile Top Bar (Height <= 56px to respect 15% sticky cap) */}
+        <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 backdrop-blur-md border-b border-[#dce6df] flex items-center justify-between gap-3 no-print">
+          <button
+            type="button"
+            onClick={() => navigate('home')}
+            className="flex items-center gap-2 shrink-0 cursor-pointer"
+          >
+            <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg" />
+            <span className="text-lg font-bold tracking-tight text-[#0e3a20] whitespace-nowrap">
+              {t.brand}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              aria-label="Language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as Language)}
+              className="h-9 rounded-lg border border-[#dce6df] bg-[#f6faf7] px-2 text-xs font-medium text-[#0e3a20]"
+            >
+              <option value="en">EN</option>
+              <option value="gu">ગુજરાતી</option>
+              <option value="hi">हिन्दी</option>
+            </select>
+            <a
+              href="tel:108"
+              aria-label="Emergency 108"
+              className="h-9 px-3 rounded-lg bg-red-600 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              <span>108</span>
+            </a>
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
+          {loadError && (
+            <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+              {loadError}
+            </div>
+          )}
+
+          {active === 'home' && <HomeView language={language} data={data} onNavigate={navigate} />}
+          {active === 'assistant' && (
+            <AssistantView
+              language={language}
+              timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
+              onNavigate={navigate}
+              onRefresh={loadDashboard}
+            />
+          )}
+          {active === 'vitals' && (
+            <VitalsView
+              language={language}
+              vitals={data.vitals}
+              profile={data.profile}
+              onRefresh={loadDashboard}
+            />
+          )}
+          {active === 'reports' && (
+            <ReportsView language={language} reports={data.medicalReports} onRefresh={loadDashboard} />
+          )}
+          {active === 'medicines' && (
+            <MedicinesView
+              language={language}
+              timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
+              medicines={data.medicines}
+              logs={data.medicationLogs}
+              onRefresh={loadDashboard}
+              onOpenReminders={() => navigate('reminders')}
+            />
+          )}
+          {active === 'reminders' && (
+            <RemindersView language={language} data={data} onRefresh={loadDashboard} />
+          )}
+          {active === 'family' && (
+            <FamilyView
+              language={language}
+              timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
+            />
+          )}
+          {active === 'nutrition' && (
+            <NutritionView
+              language={language}
+              profile={data.profile}
+              timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
+              foodLogs={data.foodLogs}
+              dietPlans={data.dietPlans}
+              onRefresh={loadDashboard}
+              onOpenReminders={() => navigate('reminders')}
+            />
+          )}
+          {active === 'hospitals' && (
+            <HospitalsView language={language} initialSpecialty={hospitalSpecialtyHint} />
+          )}
+          {active === 'timeline' && (
+            <TimelineView language={language} events={data.timelineEvents} />
+          )}
+          {active === 'summary' && (
+            <SummaryView
+              language={language}
+              profile={data.profile}
+              summaries={data.doctorSummaries}
+              onRefresh={loadDashboard}
+            />
+          )}
+          {active === 'profile' && (
+            <ProfileView
+              language={language}
+              onLanguageChange={setLanguage}
+              profile={data.profile}
+              user={user}
+              onAuthChange={setUser}
+              onRefresh={loadDashboard}
+            />
+          )}
+          {active === 'doctor' && <DoctorView onRefresh={loadDashboard} />}
+          {active === 'admin' && <AdminView />}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation (Height 60px + safe area) */}
+      <nav
+        aria-label="Primary navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#dce6df] grid grid-cols-5 h-[60px] pb-safe no-print"
+      >
+        {([
+          { id: 'home', icon: Home },
+          { id: 'assistant', icon: Stethoscope },
+          { id: 'vitals', icon: Activity },
+          { id: 'medicines', icon: Pill },
+        ] as const).map(({ id, icon: Icon }) => {
+          const isActive = active === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => navigate(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+                isActive ? 'text-[#15803d]' : 'text-[#4b6353]'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="truncate max-w-full px-1">{t.nav[id]}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            drawerOpen ? 'text-[#15803d]' : 'text-[#4b6353]'
+          }`}
+        >
+          <Menu className="w-5 h-5" />
+          <span>More</span>
+        </button>
+      </nav>
+
+      {/* Mobile Slide-Up Drawer for remaining sections */}
+      {drawerOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 bg-black/50 flex items-end no-print" onClick={() => setDrawerOpen(false)}>
+          <div
+            className="w-full rounded-t-3xl bg-white p-5 pb-8 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-base font-semibold text-[#0e3a20]">{t.brand}</span>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="p-2 rounded-lg text-[#4b6353] cursor-pointer"
+                aria-label="Close menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {SIDEBAR_ITEMS.filter((x) => !['home', 'assistant', 'vitals', 'medicines'].includes(x.id)).map(
+                ({ id, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => navigate(id)}
+                    className={`min-h-[48px] px-3.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 cursor-pointer ${
+                      active === id
+                        ? 'bg-[#f0fdf4] border-[#15803d] text-[#0e3a20]'
+                        : 'bg-white border-[#dce6df] text-[#112217]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 text-[#15803d] shrink-0" />
+                    <span className="truncate">{t.nav[id]}</span>
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeAlerts.length > 0 && (
+        <div
+          role="region"
+          aria-live="assertive"
+          aria-label="Active reminders"
+          className="fixed bottom-[72px] lg:bottom-5 right-3 left-3 sm:left-auto sm:w-96 z-50 space-y-2.5 no-print"
+        >
+          {activeAlerts.map((alert) => {
+            const isMissed = Boolean(alert.isMissed);
+            const Icon =
+              alert.channel === 'medicine' ? Pill : alert.channel === 'water' ? Droplets : Utensils;
+            const confirmAction = alert.channel === 'medicine' ? 'taken' : 'completed';
+            const confirmLabel =
+              alert.channel === 'medicine'
+                ? alertCopy.taken
+                : alert.channel === 'water'
+                  ? alertCopy.drank
+                  : alertCopy.completed;
+            return (
+              <div
+                key={alert.key}
+                className={`rounded-2xl bg-white border p-4 shadow-lg space-y-3 ${
+                  isMissed ? 'border-amber-400' : 'border-[#15803d]/40'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isMissed
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-[#dcfce7] text-[#15803d]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#0e3a20] leading-snug">
+                        {alert.title}
+                      </p>
+                      <p className="text-xs text-[#4b6353] mt-0.5 line-clamp-2">{alert.body}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => dismissAlert(alert.key)}
+                    aria-label="Dismiss reminder"
+                    className="p-1 rounded-lg text-[#4b6353] hover:bg-[#f6faf7] cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => performAction(alert, confirmAction)}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#15803d] text-white text-xs font-semibold inline-flex items-center gap-1 hover:bg-[#166534] cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{confirmLabel}</span>
+                  </button>
+                  {([5, 10, 15] as const).map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() =>
+                        performAction(alert, `snooze-${mins}` as 'snooze-5' | 'snooze-10' | 'snooze-15')
+                      }
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[#dce6df] bg-[#f6faf7] text-[#112217] text-xs font-medium hover:bg-[#dcfce7]/50 cursor-pointer"
+                    >
+                      {alertCopy.snooze(mins)}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => performAction(alert, 'missed')}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-medium hover:bg-amber-100 cursor-pointer"
+                  >
+                    Missed
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => performAction(alert, 'skip')}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer"
+                  >
+                    {alertCopy.skip}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}

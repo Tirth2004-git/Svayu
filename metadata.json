@@ -1,0 +1,6 @@
+{
+  "name": "Clinexa",
+  "description": "Personal Healthcare Management System with AI symptom guidance, medical reports, medicine reminders, nutrition planning, health vitals monitoring, and Gujarat hospital directory in Gujarati, Hindi, and English.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
