@@ -1,6 +1,7 @@
 import {
   Activity,
   Bell,
+  BookOpen,
   Building2,
   Check,
   ClipboardList,
@@ -24,24 +25,36 @@ import { AdminView, DoctorView } from './components/DoctorAdminViews';
 import { FamilyView } from './components/FamilyView';
 import { HomeView } from './components/HomeView';
 import { HospitalsView } from './components/HospitalsView';
+import { LibraryView } from './components/LibraryView';
 import { MedicinesView } from './components/MedicinesView';
 import { NutritionView } from './components/NutritionView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ProfileView } from './components/ProfileView';
 import { RemindersView } from './components/RemindersView';
 import { ReportsView } from './components/ReportsView';
+import { ResetPasswordView } from './components/ResetPasswordView';
+import { SignInView } from './components/SignInView';
 import { SummaryView } from './components/SummaryView';
 import { TimelineView } from './components/TimelineView';
 import { VitalsView } from './components/VitalsView';
 import { useReminderEngine } from './hooks/useReminderEngine';
-import { apiFetch } from './lib/api';
-import { LANGUAGES, T } from './lib/i18n';
+import { pausePushOnSignOut } from './lib/push';
+import {
+  apiFetch,
+  claimLocalHealthData,
+  clearLocalHealthData,
+  setAdminToken,
+  setAuthToken,
+  signOutEverything,
+  setPatientSessionExpiredHandler,
+} from './lib/api';
+import { LANGUAGES, STATUS_TEXT, T } from './lib/i18n';
 import { NOTIF_TEXT } from './lib/notifications';
 import type { AuthUser, DashboardPayload, Language, NavSection } from './types';
 
 const EMPTY_DATA: DashboardPayload = {
   profile: {
-    id: 'patient-primary',
+    id: '',
     fullName: '',
     age: 34,
     sex: 'male',
@@ -72,8 +85,8 @@ const EMPTY_DATA: DashboardPayload = {
   dietReminders: [],
   dietReminderLogs: [],
   waterConfig: {
-    patientId: 'patient-primary',
-    enabled: true,
+    patientId: '',
+    enabled: false, // no reminders until a patient has signed in
     intervalMinutes: 120,
     startTime: '07:00',
     endTime: '21:00',
@@ -83,7 +96,7 @@ const EMPTY_DATA: DashboardPayload = {
   },
   waterLogs: [],
   notificationPrefs: {
-    patientId: 'patient-primary',
+    patientId: '',
     medicineChannelEnabled: true,
     dietChannelEnabled: true,
     waterChannelEnabled: true,
@@ -105,6 +118,7 @@ const SIDEBAR_ITEMS: Array<{ id: NavSection; icon: typeof Home }> = [
   { id: 'assistant', icon: Stethoscope },
   { id: 'vitals', icon: Activity },
   { id: 'reports', icon: FileText },
+  { id: 'library', icon: BookOpen },
   { id: 'medicines', icon: Pill },
   { id: 'reminders', icon: Bell },
   { id: 'family', icon: Users },
@@ -117,36 +131,118 @@ const SIDEBAR_ITEMS: Array<{ id: NavSection; icon: typeof Home }> = [
   { id: 'admin', icon: Shield },
 ];
 
+// Sections that work without a patient account. Family, doctor and admin have their own sign-in.
+const OPEN_SECTIONS: NavSection[] = ['hospitals', 'family', 'doctor', 'admin'];
+
+// Not health data, so signing out keeps it
+const LANGUAGE_KEY = 'app-language';
+function savedLanguage(): Language {
+  try {
+    const saved = localStorage.getItem(LANGUAGE_KEY);
+    return saved === 'gu' || saved === 'hi' ? saved : 'en';
+  } catch {
+    return 'en';
+  }
+}
+function hasSavedLanguage(): boolean {
+  try {
+    return localStorage.getItem(LANGUAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
-  const [language, setLanguage] = useState<Language>('en');
+  const [language, setLanguageState] = useState<Language>(savedLanguage);
+  const setLanguage = useCallback((next: Language) => {
+    setLanguageState(next);
+    try {
+      localStorage.setItem(LANGUAGE_KEY, next);
+    } catch {
+      // storage unavailable
+    }
+  }, []);
   const [active, setActive] = useState<NavSection>('home');
   const [hospitalSpecialtyHint, setHospitalSpecialtyHint] = useState('all');
+  const [libraryTopic, setLibraryTopic] = useState<string | undefined>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [data, setData] = useState<DashboardPayload>(EMPTY_DATA);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loadError, setLoadError] = useState('');
+  // Apart from loadError, which every reload clears
+  const [notice, setNotice] = useState<'' | 'answerRejected' | 'savedOffline'>('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  const [resetToken, setResetToken] = useState(() => /^#reset=(.+)$/.exec(window.location.hash)?.[1] ?? '');
+  // The link works once, so it should not stay in the address bar
+  useEffect(() => {
+    if (resetToken) window.history.replaceState(null, '', window.location.pathname);
+  }, [resetToken]);
 
   const t = T[language];
 
+  const userId = user?.id;
   const loadDashboard = useCallback(async () => {
+    if (!userId) return;
     try {
       const res = await apiFetch<DashboardPayload>('/api/patient/dashboard');
       setData(res);
       setLoadError('');
+      // The language chosen on this device wins; on a new device, the one in the profile is used
+      if (!hasSavedLanguage() && res.profile.language) setLanguage(res.profile.language);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load health records');
     }
-  }, []);
+  }, [userId, setLanguage]);
 
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
 
-  const { activeAlerts, performAction, dismissAlert } = useReminderEngine(data, loadDashboard);
+  const handleSignedIn = (token: string, nextUser: AuthUser) => {
+    if (nextUser.role === 'admin') {
+      setAdminToken(token);
+      setLoadError('');
+      navigate('admin');
+      return;
+    }
+    claimLocalHealthData(nextUser.id);
+    setAuthToken(token);
+    setLoadError('');
+    setUser(nextUser);
+  };
+
+  const handleSignedOut = useCallback(() => {
+    setAuthToken(null);
+    setUser(null);
+    setData(EMPTY_DATA);
+  }, []);
+
+  useEffect(() => {
+    setPatientSessionExpiredHandler(() => {
+      handleSignedOut();
+      setLoadError('Your session has ended. Please sign in again.');
+    });
+    return () => setPatientSessionExpiredHandler(null);
+  }, [handleSignedOut]);
+
+  const signedIn = user !== null;
+
+  const { activeAlerts, performAction, dismissAlert } = useReminderEngine(data, loadDashboard, setNotice);
+  // Reminder pop-ups name medicines, so drop them as soon as the patient signs out
+  useEffect(() => {
+    if (!signedIn) activeAlerts.forEach((alert) => dismissAlert(alert.key));
+  }, [signedIn, activeAlerts, dismissAlert]);
+
   const alertCopy = NOTIF_TEXT[data.notificationPrefs?.language || language];
 
-  const navigate = (section: NavSection, specialtyHint?: string) => {
-    if (specialtyHint) setHospitalSpecialtyHint(specialtyHint);
+  /** `hint` is a medical specialty for hospitals, or a topic for the library. */
+  const navigate = (section: NavSection, hint?: string) => {
+    if (section === 'library') setLibraryTopic(hint);
+    else if (hint) setHospitalSpecialtyHint(hint);
     setActive(section);
     setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -260,8 +356,30 @@ export default function App() {
             </div>
           )}
 
-          {active === 'home' && <HomeView language={language} data={data} onNavigate={navigate} />}
-          {active === 'assistant' && (
+          {notice && (
+            <p role="status" className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+              {STATUS_TEXT[language][notice]}
+            </p>
+          )}
+
+          {signedIn && data === EMPTY_DATA && !loadError && (
+            <p role="status" className="mb-4 text-sm text-[#4b6353]">
+              {STATUS_TEXT[language].loading}
+            </p>
+          )}
+
+          {resetToken && (
+            <ResetPasswordView
+              token={resetToken}
+              onDone={(message) => {
+                setResetToken('');
+                setLoadError(message);
+              }}
+            />
+          )}
+          {!resetToken && !signedIn && !OPEN_SECTIONS.includes(active) && <SignInView onSignedIn={handleSignedIn} />}
+          {signedIn && active === 'home' && <HomeView language={language} data={data} onNavigate={navigate} />}
+          {signedIn && active === 'assistant' && (
             <AssistantView
               language={language}
               timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
@@ -269,7 +387,7 @@ export default function App() {
               onRefresh={loadDashboard}
             />
           )}
-          {active === 'vitals' && (
+          {signedIn && active === 'vitals' && (
             <VitalsView
               language={language}
               vitals={data.vitals}
@@ -277,10 +395,10 @@ export default function App() {
               onRefresh={loadDashboard}
             />
           )}
-          {active === 'reports' && (
+          {signedIn && active === 'reports' && (
             <ReportsView language={language} reports={data.medicalReports} onRefresh={loadDashboard} />
           )}
-          {active === 'medicines' && (
+          {signedIn && active === 'medicines' && (
             <MedicinesView
               language={language}
               timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
@@ -290,7 +408,7 @@ export default function App() {
               onOpenReminders={() => navigate('reminders')}
             />
           )}
-          {active === 'reminders' && (
+          {signedIn && active === 'reminders' && (
             <RemindersView language={language} data={data} onRefresh={loadDashboard} />
           )}
           {active === 'family' && (
@@ -299,7 +417,7 @@ export default function App() {
               timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
             />
           )}
-          {active === 'nutrition' && (
+          {signedIn && active === 'nutrition' && (
             <NutritionView
               language={language}
               profile={data.profile}
@@ -313,10 +431,13 @@ export default function App() {
           {active === 'hospitals' && (
             <HospitalsView language={language} initialSpecialty={hospitalSpecialtyHint} />
           )}
-          {active === 'timeline' && (
+          {signedIn && active === 'library' && (
+            <LibraryView key={libraryTopic} language={language} initialDisease={libraryTopic} />
+          )}
+          {signedIn && active === 'timeline' && (
             <TimelineView language={language} events={data.timelineEvents} />
           )}
-          {active === 'summary' && (
+          {signedIn && active === 'summary' && (
             <SummaryView
               language={language}
               profile={data.profile}
@@ -324,17 +445,23 @@ export default function App() {
               onRefresh={loadDashboard}
             />
           )}
-          {active === 'profile' && (
+          {user && active === 'profile' && (
             <ProfileView
               language={language}
               onLanguageChange={setLanguage}
               profile={data.profile}
               user={user}
-              onAuthChange={setUser}
+              onSignOut={(message) => {
+                pausePushOnSignOut().catch(() => {});
+                clearLocalHealthData();
+                signOutEverything();
+                handleSignedOut();
+                setLoadError(message || '');
+              }}
               onRefresh={loadDashboard}
             />
           )}
-          {active === 'doctor' && <DoctorView onRefresh={loadDashboard} />}
+          {active === 'doctor' && <DoctorView />}
           {active === 'admin' && <AdminView />}
         </main>
       </div>
@@ -418,7 +545,7 @@ export default function App() {
         </div>
       )}
 
-      {activeAlerts.length > 0 && (
+      {signedIn && activeAlerts.length > 0 && (
         <div
           role="region"
           aria-live="assertive"

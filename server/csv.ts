@@ -172,13 +172,17 @@ export function extractHospitalsFromCSV(
     const doctorsRaw = pick(record, ['doctors', 'doctor', 'physicians', 'team']);
     const doctors = splitList(doctorsRaw, ['OPD Duty Specialists']);
 
-    const latNum = Number(pick(record, ['lat', 'latitude']));
-    const lngNum = Number(pick(record, ['lng', 'lon', 'longitude']));
-    const lat = Number.isFinite(latNum) && latNum >= -90 && latNum <= 90 ? latNum : 23.0225;
-    const lng = Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 72.5714;
+    // Both or none: a missing position must not look like a real one
+    const latText = pick(record, ['lat', 'latitude']);
+    const lngText = pick(record, ['lng', 'lon', 'longitude']);
+    const [lat, lng] = [Number(latText), Number(lngText)];
+    const located = latText !== '' && lngText !== '' && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
     const statusRaw = pick(record, ['verificationstatus', 'verified', 'status']);
-    const verificationStatus = parseVerifyStatus(statusRaw, defaultVerificationStatus);
+    // A file cannot verify its own hospitals. Only the admin's choice for this import can.
+    const stated = parseVerifyStatus(statusRaw, defaultVerificationStatus);
+    const verificationStatus =
+      stated === 'verified' && defaultVerificationStatus !== 'verified' ? defaultVerificationStatus : stated;
     const sourceRef = pick(record, ['sourceref', 'source']) || 'Bulk CSV Import';
 
     valid.push({
@@ -192,8 +196,7 @@ export function extractHospitalsFromCSV(
       departments,
       specialties,
       doctors,
-      lat,
-      lng,
+      ...(located ? { lat, lng } : {}),
       verificationStatus,
       verifiedAt: verificationStatus === 'verified' ? new Date().toISOString().slice(0, 10) : undefined,
       sourceRef: sourceRef.slice(0, 120),
@@ -201,6 +204,37 @@ export function extractHospitalsFromCSV(
   }
 
   return { valid, errors, totalRows: matrix.length - 1 };
+}
+
+/** Quotes a cell when needed, and stops a spreadsheet from running it as a formula. */
+function csvCell(value: string): string {
+  const phoneOrNumber = /^[+-][\d\s()+.-]*$/.test(value);
+  const safe = /^[=@\t\r+-]/.test(value) && !phoneOrNumber ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** The same columns as the import, so an exported file can be edited and imported again. */
+export function hospitalsToCSV(hospitals: HospitalRecord[]): string {
+  const rows = hospitals.map((h) =>
+    [
+      h.name,
+      h.type,
+      h.district,
+      h.address,
+      h.phone,
+      h.opdTimings,
+      h.emergencyAvailable ? 'yes' : 'no',
+      h.specialties.join('; '),
+      h.departments.join('; '),
+      h.doctors.join('; '),
+      h.lat === undefined ? '' : String(h.lat),
+      h.lng === undefined ? '' : String(h.lng),
+      h.verificationStatus,
+    ]
+      .map(csvCell)
+      .join(','),
+  );
+  return `\uFEFF${[SAMPLE_HOSPITAL_CSV.split('\n')[0], ...rows].join('\r\n')}\r\n`;
 }
 
 export const SAMPLE_HOSPITAL_CSV = `name,type,district,address,phone,opdTimings,emergencyAvailable,specialties,departments,doctors,lat,lng,verificationStatus

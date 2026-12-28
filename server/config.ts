@@ -3,6 +3,56 @@
  * Never import this file from frontend code (src/).
  */
 
+import { isCloudinaryConfigured } from './cloudinary/config.ts';
+
+/** Checked before the server starts. Messages name the setting and never repeat its value. */
+export function checkEnvironment(): { errors: string[]; warnings: string[] } {
+  const value = (name: string) => process.env[name]?.trim() || '';
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!value('MONGO_URL')) errors.push('MONGO_URL is missing. Use the connection string from MongoDB Atlas.');
+  else if (!/^mongodb(\+srv)?:\/\//.test(value('MONGO_URL'))) {
+    errors.push('MONGO_URL must start with mongodb:// or mongodb+srv://.');
+  }
+  for (const name of ['SESSION_SECRET', 'HEALTH_DATA_ENCRYPTION_KEY']) {
+    if (value(name).length < 16) errors.push(`${name} is missing or shorter than 16 characters.`);
+  }
+  const port = value('PORT');
+  if (port && !(Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) < 65_536)) {
+    errors.push('PORT must be a number between 1 and 65535.');
+  }
+  if (value('APP_URL') && !URL.canParse(value('APP_URL'))) errors.push('APP_URL must be a full address, such as https://example.com.');
+  if (value('CLOUDINARY_URL') && !isCloudinaryConfigured()) {
+    errors.push('CLOUDINARY_URL must look like cloudinary://key:secret@cloud-name.');
+  }
+
+  if (!value('CLOUDINARY_URL')) warnings.push('CLOUDINARY_URL is not set: original report and prescription files are not stored.');
+  if (!value('GEMINI_API_KEY')) warnings.push('GEMINI_API_KEY is not set: AI features are switched off.');
+  if (value('ADMIN_PASSCODE') && value('ADMIN_PASSCODE').length < 12) {
+    const note = 'ADMIN_PASSCODE is shorter than 12 characters.';
+    if (process.env.NODE_ENV === 'production') errors.push(note);
+    else warnings.push(`${note} The server will not start with it in production.`);
+  }
+  if (value('EMAIL_PROVIDER_URL') && !value('EMAIL_PROVIDER_URL').startsWith('https://')) {
+    errors.push('EMAIL_PROVIDER_URL must start with https://.');
+  }
+  if (!value('EMAIL_PROVIDER_URL') || !value('EMAIL_API_KEY') || !value('EMAIL_FROM') || !value('APP_URL')) {
+    warnings.push('EMAIL_PROVIDER_URL, EMAIL_API_KEY, EMAIL_FROM and APP_URL are not all set: forgotten passwords cannot be reset.');
+  }
+  if (value('TEST_ADMIN_EMAIL') || value('TEST_ADMIN_PASSWORD_HASH')) {
+    warnings.push(
+      process.env.NODE_ENV === 'production'
+        ? 'TEST_ADMIN_ settings are ignored in production. Remove them.'
+        : 'A temporary test admin is switched on for this computer. Remove it before launch.',
+    );
+  }
+  if (!value('ADMIN_PASSCODE') && process.env.NODE_ENV === 'production') {
+    warnings.push('ADMIN_PASSCODE is not set: the admin panel cannot be opened.');
+  }
+  return { errors, warnings };
+}
+
 const PRIVATE_HOST_PATTERNS = [
   /^localhost$/i,
   /^127\./,
@@ -70,7 +120,7 @@ export async function sendSmsWebhook(phoneE164: string, message: string): Promis
     return {
       sent: false,
       configured: false,
-      error: 'SMS provider is not configured on the server. Using preview OTP mode.',
+      error: 'SMS is not set up on the server, so the code could not be sent.',
     };
   }
 
@@ -122,4 +172,21 @@ export async function sendSmsWebhook(phoneE164: string, message: string): Promis
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * Sends a one-time code by SMS. The code never goes back to the caller of the API.
+ * For local development only, OTP_LOG_TO_CONSOLE=true prints codes to the server console
+ * when SMS is unavailable; it is ignored when NODE_ENV=production.
+ */
+export async function deliverOtp(phoneE164: string, message: string): Promise<SmsDeliveryResult> {
+  const result = await sendSmsWebhook(phoneE164, message);
+  if (!result.sent && otpConsoleLogEnabled()) {
+    console.log(`[Svayu dev OTP] ${message}`);
+  }
+  return result;
+}
+
+export function otpConsoleLogEnabled(): boolean {
+  return process.env.OTP_LOG_TO_CONSOLE === 'true' && process.env.NODE_ENV !== 'production';
 }

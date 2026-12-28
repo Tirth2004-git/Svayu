@@ -1,7 +1,7 @@
 import { CheckCircle2, ClipboardList, Loader2, Printer } from 'lucide-react';
 import { useState } from 'react';
 import { apiFetch } from '../lib/api';
-import { T } from '../lib/i18n';
+import { T, STATUS_TEXT } from '../lib/i18n';
 import type { DoctorSummaryRecord, Language, PatientProfile } from '../types';
 
 export function SummaryView({
@@ -36,8 +36,13 @@ export function SummaryView({
   };
 
   const handleApprove = async (id: string) => {
-    await apiFetch(`/api/doctor-summary/${id}/approve`, { method: 'PATCH' });
-    onRefresh();
+    setError('');
+    try {
+      await apiFetch(`/api/doctor-summary/${id}/approve`, { method: 'PATCH' });
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not approve summary');
+    }
   };
 
   const latest = summaries[0];
@@ -96,6 +101,7 @@ export function SummaryView({
               {latest.approvedByPatient ? (
                 <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#15803d]">
                   <CheckCircle2 className="w-4 h-4" /> {t.summary.approved}
+                  {latest.reviewedAt && ` · ${STATUS_TEXT[language].reviewed}`}
                 </span>
               ) : (
                 <button

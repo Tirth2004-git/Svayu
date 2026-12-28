@@ -78,7 +78,7 @@ function buildMineralSummary(calcium: number, iron: number): string {
 }
 
 export function loadIndianNutritionDataset(): FoodItem[] {
-  const datasetPath = path.resolve(process.cwd(), 'public/assets/aistudio/foods_80a42999.json');
+  const datasetPath = path.resolve(import.meta.dirname, '../public/assets/aistudio/foods_80a42999.json');
   if (!fs.existsSync(datasetPath)) {
     console.warn('[Svayu] IFCT/Gopalan dataset not found at', datasetPath);
     return [];

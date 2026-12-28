@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, canRetryLater } from '../lib/api';
 import {
   type ActiveReminderAlert,
   cacheRemindersOffline,
-  clearOfflineQueuedActions,
+  dayBefore,
   enqueueOfflineAction,
   ensureReminderServiceWorker,
   fireSmartNotification,
@@ -14,20 +14,32 @@ import {
   markNotificationFired,
   MEAL_LABELS,
   NOTIF_TEXT,
+  removeOfflineQueuedActions,
   timeToMinutes,
 } from '../lib/notifications';
+import { syncPush } from '../lib/push';
 import type { DashboardPayload } from '../types';
 
-export function useReminderEngine(data: DashboardPayload, onRefresh: () => void) {
+export function useReminderEngine(
+  data: DashboardPayload,
+  onRefresh: () => void,
+  onMessage: (message: 'answerRejected' | 'savedOffline') => void
+) {
   const [activeAlerts, setActiveAlerts] = useState<ActiveReminderAlert[]>([]);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const flushing = useRef(false);
   const checkRef = useRef<() => void>(() => {});
 
   // Register Service Worker & cache reminders for offline resilience
   useEffect(() => {
     ensureReminderServiceWorker().catch(() => {});
   }, []);
+
+  // Keep this device's push subscription current, and move it to whoever signs in
+  useEffect(() => {
+    if (data.notificationPrefs.patientId) syncPush().catch(() => {});
+  }, [data.notificationPrefs.patientId]);
 
   useEffect(() => {
     if (data.notificationPrefs) {
@@ -43,27 +55,38 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
   // Replay offline queued actions when back online
   const flushOfflineQueue = useCallback(async () => {
     const queue = getOfflineQueuedActions();
-    if (queue.length === 0 || !navigator.onLine) return;
-    const remaining: typeof queue = [];
+    // Without a signed-in patient there is nobody to save them for yet
+    if (queue.length === 0 || !navigator.onLine || flushing.current || !data.notificationPrefs.patientId) return;
+    flushing.current = true;
+    const done: typeof queue = [];
+    let rejected = false;
     for (const item of queue) {
       try {
-        await apiFetch(item.endpoint, {
-          method: 'POST',
-          body: JSON.stringify(item.body),
-        });
-      } catch {
-        remaining.push(item);
+        // With the time it was really given, so it cannot replace a newer answer from another device
+        const answeredAt = new Date(item.createdAt).toISOString();
+        await apiFetch(item.endpoint, { method: 'POST', body: JSON.stringify({ ...item.body, answeredAt }) });
+        done.push(item);
+      } catch (err) {
+        if (canRetryLater(err)) continue;
+        done.push(item);
+        rejected = true;
       }
     }
-    clearOfflineQueuedActions();
-    for (const r of remaining) enqueueOfflineAction(r);
-    if (remaining.length < queue.length) onRefresh();
-  }, [onRefresh]);
+    removeOfflineQueuedActions(done);
+    flushing.current = false;
+    if (rejected) onMessage('answerRejected');
+    if (done.length > 0) onRefresh();
+  }, [onRefresh, onMessage, data.notificationPrefs.patientId]);
 
   useEffect(() => {
     window.addEventListener('online', flushOfflineQueue);
     flushOfflineQueue();
-    return () => window.removeEventListener('online', flushOfflineQueue);
+    // The server can be away while this device is online, so the event alone is not enough
+    const timer = window.setInterval(flushOfflineQueue, 60_000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', flushOfflineQueue);
+    };
   }, [flushOfflineQueue]);
 
   // Unified handler for Taken / Completed / Snooze / Skip actions (in-app OR OS notification)
@@ -72,6 +95,7 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
       alert: Pick<ActiveReminderAlert, 'key' | 'channel' | 'itemId' | 'time' | 'date' | 'slot'>,
       action: 'taken' | 'completed' | 'missed' | 'skip' | 'snooze-5' | 'snooze-10' | 'snooze-15'
     ) => {
+      const answeredAt = Date.now();
       let endpoint = '/api/medicines/log';
       let body: Record<string, unknown> = {};
 
@@ -137,11 +161,17 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
       try {
         await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(body) });
         onRefresh();
-      } catch {
-        enqueueOfflineAction({ endpoint, body, createdAt: Date.now() });
+      } catch (err) {
+        if (canRetryLater(err)) {
+          enqueueOfflineAction({ endpoint, body, createdAt: answeredAt });
+          onMessage('savedOffline');
+        } else {
+          onMessage('answerRejected');
+          onRefresh();
+        }
       }
     },
-    [onRefresh]
+    [onRefresh, onMessage]
   );
 
   // Listen to Service Worker notification clicks (BroadcastChannel + SW message)
@@ -157,6 +187,14 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
         slot?: 'morning' | 'afternoon' | 'evening' | 'night';
       };
     }) => {
+      if (payload?.type === 'SVAYU_REMINDER_SAVED') {
+        const saved = payload.data;
+        setActiveAlerts((prev) =>
+          prev.filter((a) => a.itemId !== saved?.itemId || a.date !== saved?.date || a.time !== saved?.time)
+        );
+        onRefresh();
+        return;
+      }
       if (payload?.type !== 'SVAYU_REMINDER_ACTION' || !payload.data?.channel || !payload.action) return;
       if (payload.action === 'open') return;
       const validActions = ['taken', 'completed', 'skip', 'snooze-5', 'snooze-10', 'snooze-15'];
@@ -187,7 +225,7 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
       bc?.close();
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
-  }, [performAction]);
+  }, [performAction, onRefresh]);
 
   // Scheduler loop (every 20 seconds): check medicine, diet, water, snoozes & missed alerts
   useEffect(() => {
@@ -215,24 +253,28 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
 
       // 1. Medicine Reminders
       if (prefs.medicineChannelEnabled) {
+        const today = { date: now.date, minutes: now.minutes };
+        const yesterday = { date: dayBefore(now.date), minutes: now.minutes + 24 * 60 };
         for (const med of current.medicines) {
           if (med.discontinued || med.paused || med.enabled === false) continue;
-          if (med.startDate && now.date < med.startDate) continue;
-          if (med.endDate && now.date > med.endDate) continue;
-
           const times = med.reminderTimes && med.reminderTimes.length > 0 ? med.reminderTimes : ['08:00'];
-          for (const hhmm of times) {
-            const schedMins = timeToMinutes(hhmm);
-            const diff = now.minutes - schedMins;
+          // A late-evening dose still counts after midnight, so yesterday's doses are looked at too
+          const doses = [today, yesterday].flatMap((day) => times.map((hhmm) => ({ day, hhmm })));
+          for (const { day, hhmm } of doses) {
+            if (med.startDate && day.date < med.startDate) continue;
+            if (med.endDate && day.date > med.endDate) continue;
+            const diff = day.minutes - timeToMinutes(hhmm);
+            // Yesterday's dose of a medicine that was only added after it
+            if (day === yesterday && Date.parse(med.createdAt) > nowMs - diff * 60_000) continue;
             const log = current.medicationLogs.find(
-              (l) => l.medicineId === med.id && l.date === now.date && l.reminderTime === hhmm
+              (l) => l.medicineId === med.id && l.date === day.date && l.reminderTime === hhmm
             );
 
             const medDisplayName = `${med.name} ${med.strength}`.trim();
 
             // Snoozed dose due now
             if (log?.status === 'delayed' && log.snoozedUntil && new Date(log.snoozedUntil).getTime() <= nowMs) {
-              const snoozeKey = `medicine:${med.id}:${now.date}:${hhmm}:snooze:${log.snoozedUntil}`;
+              const snoozeKey = `medicine:${med.id}:${day.date}:${hhmm}:snooze:${log.snoozedUntil}`;
               triggerAlert(
                 {
                   key: snoozeKey,
@@ -241,12 +283,12 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
                   title: copy.medTitle(medDisplayName),
                   body: copy.medBody(med.prescribedDose, copy.foodTiming[med.foodTiming], hhmm, medDisplayName),
                   time: hhmm,
-                  date: now.date,
+                  date: day.date,
                   slot: log.slot,
                   firedAt: nowMs,
                 },
                 '/api/medicines/log',
-                { medicineId: med.id, slot: log.slot, reminderTime: hhmm, date: now.date }
+                { medicineId: med.id, slot: log.slot, reminderTime: hhmm, date: day.date }
               );
               continue;
             }
@@ -256,7 +298,7 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
 
             // Due window (cover the full 0..missedAfter range so late app opens never miss alerts)
             if (diff >= 0 && diff < missedAfter) {
-              const key = `medicine:${med.id}:${now.date}:${hhmm}`;
+              const key = `medicine:${med.id}:${day.date}:${hhmm}`;
               const slot =
                 Number(hhmm.split(':')[0]) < 12
                   ? 'morning'
@@ -273,16 +315,16 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
                   title: copy.medTitle(medDisplayName),
                   body: copy.medBody(med.prescribedDose, copy.foodTiming[med.foodTiming], hhmm, medDisplayName),
                   time: hhmm,
-                  date: now.date,
+                  date: day.date,
                   slot,
                   firedAt: nowMs,
                 },
                 '/api/medicines/log',
-                { medicineId: med.id, slot, reminderTime: hhmm, date: now.date }
+                { medicineId: med.id, slot, reminderTime: hhmm, date: day.date }
               );
             } else if (diff >= missedAfter && diff <= missedAfter + 120 && !log) {
               // Auto-alert missed/pending dose once
-              const missedKey = `medicine:${med.id}:${now.date}:${hhmm}:missed`;
+              const missedKey = `medicine:${med.id}:${day.date}:${hhmm}:missed`;
               const slot =
                 Number(hhmm.split(':')[0]) < 12
                   ? 'morning'
@@ -299,13 +341,13 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
                   title: copy.medMissedTitle(medDisplayName),
                   body: `${copy.medBody(med.prescribedDose, copy.foodTiming[med.foodTiming], hhmm, medDisplayName)} (${copy.missedLabel})`,
                   time: hhmm,
-                  date: now.date,
+                  date: day.date,
                   slot,
                   isMissed: true,
                   firedAt: nowMs,
                 },
                 '/api/medicines/log',
-                { medicineId: med.id, slot, reminderTime: hhmm, date: now.date }
+                { medicineId: med.id, slot, reminderTime: hhmm, date: day.date }
               );
               // Record pending in backend silently so dashboard reflects unanswered dose
               apiFetch('/api/medicines/log', {
@@ -314,7 +356,7 @@ export function useReminderEngine(data: DashboardPayload, onRefresh: () => void)
                   medicineId: med.id,
                   slot,
                   reminderTime: hhmm,
-                  date: now.date,
+                  date: day.date,
                   status: 'pending',
                 }),
               })

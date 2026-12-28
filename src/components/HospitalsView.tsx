@@ -1,7 +1,7 @@
 import { Building2, CheckCircle2, Clock, MapPin, Navigation, Phone, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api';
-import { T } from '../lib/i18n';
+import { T, STATUS_TEXT } from '../lib/i18n';
 import type { HospitalRecord, Language } from '../types';
 
 const HOSPITAL_IMG = '/src/assets/images/hospital_exterior_gujarat_1798128685244.jpg';
@@ -21,6 +21,7 @@ export function HospitalsView({
   const [type, setType] = useState('all');
   const [specialty, setSpecialty] = useState(initialSpecialty);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (initialSpecialty && initialSpecialty !== 'all') {
@@ -36,12 +37,20 @@ export function HospitalsView({
       specialty,
       verifiedOnly: String(verifiedOnly),
     });
-    apiFetch<{ hospitals: HospitalRecord[]; districts: string[] }>(`/api/hospitals?${params.toString()}`)
+    // Waits for a pause in typing, and ignores an answer that a newer search has overtaken
+    let current = true;
+    const timer = window.setTimeout(() => apiFetch<{ hospitals: HospitalRecord[]; districts: string[] }>(`/api/hospitals?${params.toString()}`)
       .then((res) => {
+        if (!current) return;
+        setFailed(false);
         setHospitals(res.hospitals);
         setDistricts(res.districts);
       })
-      .catch(() => {});
+      .catch(() => current && setFailed(true)), 200);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [q, district, type, specialty, verifiedOnly]);
 
   return (
@@ -61,6 +70,12 @@ export function HospitalsView({
           />
         </div>
       </section>
+
+      {failed && (
+        <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">
+          {STATUS_TEXT[language].loadFailed}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="relative">

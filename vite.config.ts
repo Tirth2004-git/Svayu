@@ -112,6 +112,10 @@ export default defineConfig(() => {
       },
     },
     server: {
+      fs: {
+        // Vite's defaults plus the health data store, which must never be served as a file
+        deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/data/**'],
+      },
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

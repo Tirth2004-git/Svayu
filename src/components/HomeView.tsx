@@ -1,6 +1,7 @@
 import {
   Activity,
   Bell,
+  BookOpen,
   Building2,
   ClipboardList,
   Clock,
@@ -14,6 +15,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { T } from '../lib/i18n';
+import { getNowInTimezone } from '../lib/notifications';
 import type { DashboardPayload, Language, NavSection } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -27,6 +29,7 @@ const CARE_TILES: Array<{
   { id: 'assistant', icon: Stethoscope, tone: 'bg-[#dcfce7] text-[#14532d]' },
   { id: 'vitals', icon: HeartPulse, tone: 'bg-[#e6f7ed] text-[#15803d]' },
   { id: 'reports', icon: FileText, tone: 'bg-[#eaf4ee] text-[#166534]' },
+  { id: 'library', icon: BookOpen, tone: 'bg-[#e6f7ed] text-[#15803d]' },
   { id: 'medicines', icon: Pill, tone: 'bg-[#dcfce7] text-[#15803d]' },
   { id: 'reminders', icon: Bell, tone: 'bg-[#f0fdf4] text-[#14532d]' },
   { id: 'family', icon: Users, tone: 'bg-[#dcfce7] text-[#15803d]' },
@@ -47,7 +50,7 @@ export function HomeView({
   onNavigate: (section: NavSection) => void;
 }) {
   const t = T[language];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getNowInTimezone(data.notificationPrefs?.timezone || 'Asia/Kolkata').date;
   const activeMeds = data.medicines.filter((m) => m.active).length;
   const todayCalories = data.foodLogs
     .filter((f) => f.date === today)

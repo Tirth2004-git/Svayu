@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+# Health data and its backups
+data/
+backup-before-mongodb.zip

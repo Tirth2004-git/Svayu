@@ -1,48 +1,101 @@
 import { CheckCircle2, Download, FileSpreadsheet, Loader2, Lock, Plus, Shield, Stethoscope, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiFetch, getAdminToken, setAdminToken } from '../lib/api';
-import type { AuditLog, HospitalRecord, MedicalReport, MedicineItem, VitalRecord } from '../types';
+import {
+  ApiError,
+  apiFetch,
+  doctorFetch,
+  getAdminToken,
+  getDoctorToken,
+  setAdminToken,
+  signOutAdmin,
+  signOutDoctor,
+  setDoctorToken,
+} from '../lib/api';
+import type { AuditLog, DoctorSummaryRecord, HospitalRecord, MedicalReport, MedicineItem, VitalRecord } from '../types';
+import { OriginalFileButton } from './OriginalFileButton';
+import { AdminDoctorsPanel } from './AdminDoctorsPanel';
+import { SignInView } from './SignInView';
 
-export function DoctorView({ onRefresh }: { onRefresh: () => void }) {
-  const [data, setData] = useState<{
-    profile: { fullName: string; age: number; sex: string; district: string; allergies: string[]; existingConditions: string[] };
-    vitals: VitalRecord[];
-    reports: MedicalReport[];
-    medicines: MedicineItem[];
-    auditLogs: AuditLog[];
-  } | null>(null);
+interface DoctorPatientRecord {
+  profile: { fullName: string; age: number; sex: string; district: string; allergies: string[]; existingConditions: string[] };
+  vitals: VitalRecord[];
+  reports: MedicalReport[];
+  reportsWithheld: boolean;
+  medicines: MedicineItem[];
+  summaries: DoctorSummaryRecord[];
+  auditLogs: AuditLog[];
+}
+
+function ReviewState({ reviewed, onReview }: { reviewed: boolean; onReview: () => void }) {
+  if (reviewed) return <span className="text-xs font-semibold text-[#15803d]">Reviewed</span>;
+  return (
+    <button
+      type="button"
+      onClick={onReview}
+      className="min-h-[36px] px-3 rounded-lg bg-[#f0fdf4] border border-[#15803d]/30 text-xs font-medium text-[#15803d] cursor-pointer"
+    >
+      Mark as reviewed
+    </button>
+  );
+}
+
+export function DoctorView() {
+  const [signedIn, setSignedIn] = useState(() => getDoctorToken() !== null);
+  const [patients, setPatients] = useState<Array<{ id: string; fullName: string }> | null>(null);
+  const [patientId, setPatientId] = useState('');
+  const [data, setData] = useState<DoctorPatientRecord | null>(null);
   const [error, setError] = useState('');
   const [bpSys, setBpSys] = useState('');
   const [bpDia, setBpDia] = useState('');
-  const [doctorName, setDoctorName] = useState('Dr. Patel');
   const [notes, setNotes] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
-  const load = () => {
+  const signOut = () => {
+    signOutDoctor();
+    setSignedIn(false);
+    setPatients(null);
+    setPatientId('');
+    setData(null);
     setError('');
-    apiFetch<NonNullable<typeof data>>('/api/doctor/patient-view')
-      .then((res) => setData(res))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Consent required'));
+    setSavedMsg('');
+  };
+
+  const fail = (err: unknown, fallback: string) => {
+    if (err instanceof ApiError && err.status === 401) signOut();
+    setError(err instanceof Error ? err.message : fallback);
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    if (!signedIn) return;
+    doctorFetch<{ patients: Array<{ id: string; fullName: string }> }>('/api/doctor/patients')
+      .then((res) => setPatients(res.patients))
+      .catch((err) => fail(err, 'Could not load your patients'));
+  }, [signedIn]);
+
+  const openPatient = async (id: string) => {
+    setPatientId(id);
+    setData(null);
+    setError('');
+    if (!id) return;
+    try {
+      setData(await doctorFetch<DoctorPatientRecord>(`/api/doctor/patients/${encodeURIComponent(id)}`));
+    } catch (err) {
+      fail(err, 'Could not open this record');
+    }
+  };
 
   const addDoctorBp = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedMsg('');
     setError('');
     try {
-      await apiFetch('/api/vitals', {
+      await doctorFetch(`/api/doctor/patients/${encodeURIComponent(patientId)}/vitals`, {
         method: 'POST',
         body: JSON.stringify({
           type: 'blood_pressure',
           value: Number(bpSys),
           valueSecondary: Number(bpDia),
           unit: 'mmHg',
-          source: 'doctor_entered',
-          enteredBy: doctorName,
           context: 'Clinic visit',
           notes,
         }),
@@ -51,21 +104,84 @@ export function DoctorView({ onRefresh }: { onRefresh: () => void }) {
       setBpDia('');
       setNotes('');
       setSavedMsg('Doctor-verified BP entry added and logged in the audit trail.');
-      load();
-      onRefresh();
+      await openPatient(patientId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record doctor reading');
+      fail(err, 'Could not record doctor reading');
     }
   };
 
+  const markReviewed = async (kind: 'reports' | 'summaries', id: string) => {
+    setSavedMsg('');
+    setError('');
+    try {
+      await doctorFetch(`/api/doctor/patients/${encodeURIComponent(patientId)}/${kind}/${encodeURIComponent(id)}/review`, {
+        method: 'PATCH',
+      });
+      setSavedMsg('Marked as reviewed. The patient can see this.');
+      await openPatient(patientId);
+    } catch (err) {
+      fail(err, 'Could not save the review');
+    }
+  };
+
+  if (!signedIn) {
+    return (
+      <div className="space-y-4">
+        {error && (
+          <p className="max-w-md mx-auto text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">{error}</p>
+        )}
+        <SignInView
+          role="doctor"
+          onSignedIn={(token) => {
+            setDoctorToken(token);
+            setError('');
+            setSignedIn(true);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-[#0e3a20]">Authorized Doctor View</h1>
-        <p className="mt-1 text-sm text-[#4b6353]">
-          Requires patient consent. Every read and clinical reading added here is recorded in the audit log.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0e3a20]">Authorized Doctor View</h1>
+          <p className="mt-1 text-sm text-[#4b6353]">
+            Requires patient consent. Every read and clinical reading added here is recorded in the audit log.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={signOut}
+          className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
+        >
+          Sign Out
+        </button>
       </div>
+
+      {patients && (
+        <section className="rounded-2xl bg-white border border-[#dce6df] p-5 space-y-2">
+          <label htmlFor="doctor-patient" className="text-sm font-semibold text-[#0e3a20]">Patient</label>
+          {patients.length === 0 ? (
+            <p className="text-sm text-[#4b6353]">
+              No patient has given you access yet. Patients add you by email under Profile.
+            </p>
+          ) : (
+            <select
+              id="doctor-patient"
+              value={patientId}
+              onChange={(e) => openPatient(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
+            >
+              <option value="">Choose a patient</option>
+              {patients.map((p) => (
+                <option key={p.id} value={p.id}>{p.fullName}</option>
+              ))}
+            </select>
+          )}
+        </section>
+      )}
 
       {error && (
         <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5 text-sm text-amber-900">
@@ -88,12 +204,79 @@ export function DoctorView({ onRefresh }: { onRefresh: () => void }) {
               {data.profile.allergies.join(', ') || 'None listed'} · Conditions:{' '}
               {data.profile.existingConditions.join(', ') || 'None listed'}
             </p>
+            {data.reportsWithheld && (
+              <p className="text-sm text-amber-900">
+                Reports and visit summaries are withheld because the patient has not agreed to share them.
+              </p>
+            )}
           </section>
+
+          {data.reports.length > 0 && (
+            <section className="rounded-2xl bg-white border border-[#dce6df] p-5">
+              <h3 className="text-sm font-semibold text-[#0e3a20] mb-2">Shared reports</h3>
+              <ul className="divide-y divide-[#dce6df]">
+                {data.reports.map((r) => (
+                  <li key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm text-[#112217]">
+                    <span>
+                      {r.title} <span className="text-xs text-[#4b6353]">· {r.reportDate} · {r.labName}</span>
+                    </span>
+                    {r.uploadId && (
+                      <OriginalFileButton
+                        language="en"
+                        getLink={() => doctorFetch<{ url: string }>(`/api/doctor/patients/${patientId}/reports/${r.id}/file`)}
+                      />
+                    )}
+                    <ReviewState
+                      reviewed={r.doctorReviewStatus === 'reviewed'}
+                      onReview={() => markReviewed('reports', r.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {data.summaries.length > 0 && (
+            <section className="rounded-2xl bg-white border border-[#dce6df] p-5">
+              <h3 className="text-sm font-semibold text-[#0e3a20] mb-2">Visit summaries approved by the patient</h3>
+              <ul className="divide-y divide-[#dce6df]">
+                {data.summaries.map((s) => (
+                  <li key={s.id} className="py-3 space-y-2 text-sm text-[#112217]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">{new Date(s.createdAt).toLocaleDateString()}</span>
+                      <ReviewState reviewed={Boolean(s.reviewedAt)} onReview={() => markReviewed('summaries', s.id)} />
+                    </div>
+                    {(
+                      [
+                        ['Facts', s.extractedFacts],
+                        ['AI observations (unconfirmed)', s.aiObservations],
+                        ['Medicines', s.medicationsList],
+                        ['Abnormal labs', s.abnormalLabs],
+                        ['Vitals', s.vitalsSnapshot],
+                        ['Questions from the patient', s.questionsForDoctor],
+                      ] as const
+                    ).map(
+                      ([title, items]) =>
+                        items.length > 0 && (
+                          <div key={title}>
+                            <p className="text-xs font-semibold text-[#4b6353]">{title}</p>
+                            <ul className="list-disc list-inside">
+                              {items.map((item, i) => (
+                                <li key={i}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           <form onSubmit={addDoctorBp} className="rounded-2xl bg-white border border-[#dce6df] p-5 space-y-3">
             <h3 className="text-base font-semibold text-[#0e3a20]">Add Doctor-Entered BP Reading</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input required value={doctorName} onChange={(e) => setDoctorName(e.target.value)} placeholder="Doctor Name" className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm" />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input required type="number" value={bpSys} onChange={(e) => setBpSys(e.target.value)} placeholder="Systolic (mmHg)" className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm tabular-nums" />
               <input required type="number" value={bpDia} onChange={(e) => setBpDia(e.target.value)} placeholder="Diastolic (mmHg)" className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm tabular-nums" />
               <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Clinical note" className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm" />
@@ -135,8 +318,10 @@ interface CsvImportResult {
 }
 
 export function AdminView() {
-  const [status, setStatus] = useState<{ claimed: boolean; envPasscodeConfigured: boolean } | null>(null);
+  const [status, setStatus] = useState<{ claimed: boolean; envPasscodeConfigured: boolean; emailLogin?: boolean } | null>(null);
   const [passcode, setPasscode] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [overview, setOverview] = useState<{
     metrics: Record<string, number>;
@@ -155,18 +340,24 @@ export function AdminView() {
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
   const [csvError, setCsvError] = useState('');
 
+  const problem = (err: unknown, fallback: string) => setError(err instanceof Error ? err.message : fallback);
+
   const fetchOverview = async () => {
     try {
       const res = await apiFetch<NonNullable<typeof overview>>('/api/admin/overview', {}, true);
       setOverview(res);
-    } catch {
-      setAdminToken(null);
-      setOverview(null);
+    } catch (err) {
+      // Only an ended session locks the console, not a lost connection
+      if (err instanceof ApiError && err.status === 401) {
+        setAdminToken(null);
+        setOverview(null);
+      }
+      problem(err, 'Could not load the admin console');
     }
   };
 
   useEffect(() => {
-    apiFetch<{ claimed: boolean; envPasscodeConfigured: boolean }>('/api/admin/status')
+    apiFetch<NonNullable<typeof status>>('/api/admin/status')
       .then((res) => setStatus(res))
       .catch(() => {});
     if (getAdminToken()) {
@@ -185,7 +376,25 @@ export function AdminView() {
       });
       setAdminToken(res.token);
       setPasscode('');
-      setStatus({ claimed: true, envPasscodeConfigured: Boolean(status?.envPasscodeConfigured) });
+      setStatus({ ...status, claimed: true, envPasscodeConfigured: Boolean(status?.envPasscodeConfigured) });
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Admin sign-in failed');
+    }
+  };
+
+  /** Shown only while the server offers it, for testing on one computer. */
+  const handleEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const res = await apiFetch<{ token: string; user: { role: string } }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      if (res.user.role !== 'admin') return setError('This is not an admin account.');
+      setAdminToken(res.token);
+      setPassword('');
       await fetchOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Admin sign-in failed');
@@ -193,15 +402,22 @@ export function AdminView() {
   };
 
   const setVerifyStatus = async (id: string, next: 'verified' | 'pending' | 'unverified') => {
-    await apiFetch(`/api/admin/hospitals/${id}/verify`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: next }),
-    }, true);
-    fetchOverview();
+    setError('');
+    try {
+      await apiFetch(`/api/admin/hospitals/${id}/verify`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: next }),
+      }, true);
+      await fetchOverview();
+    } catch (err) {
+      problem(err, 'Could not change this hospital');
+    }
   };
 
   const addHospital = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
+    try {
     await apiFetch('/api/admin/hospitals', {
       method: 'POST',
       body: JSON.stringify({
@@ -216,7 +432,10 @@ export function AdminView() {
     }, true);
     setNewHospName('');
     setNewHospPhone('');
-    fetchOverview();
+    await fetchOverview();
+    } catch (err) {
+      problem(err, 'Could not add this hospital');
+    }
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -249,26 +468,25 @@ export function AdminView() {
     }
   };
 
-  const handleDownloadSampleCsv = async () => {
+  const downloadCsv = async (file: 'sample' | 'export') => {
     setCsvError('');
     try {
       const token = getAdminToken();
-      const res = await fetch('/api/admin/hospitals/sample-csv', {
+      const res = await fetch(`/api/admin/hospitals/${file}-csv`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
-      if (!res.ok) throw new Error('Could not download sample CSV.');
-      const text = await res.text();
-      const blob = new Blob([text], { type: 'text/csv;charset=utf-8;' });
+      if (!res.ok) throw new Error('Could not download the CSV file.');
+      const blob = await res.blob(); // Not text(), which would drop the mark that tells Excel it is UTF-8
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'svayu-hospitals-sample.csv';
+      link.download = file === 'sample' ? 'svayu-hospitals-sample.csv' : 'svayu-hospitals.csv';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     } catch (err) {
-      setCsvError(err instanceof Error ? err.message : 'Could not download sample CSV.');
+      setCsvError(err instanceof Error ? err.message : 'Could not download the CSV file.');
     }
   };
 
@@ -281,17 +499,47 @@ export function AdminView() {
         </div>
         <p className="text-sm text-[#4b6353]">
           {status && !status.claimed
-            ? 'First-run setup: choose an admin passcode (6+ characters) to protect hospital verification and audit controls. Admins never have unrestricted access to private patient medical records.'
+            ? 'First-run setup: choose an admin passcode (10+ characters) to protect hospital verification and audit controls. Admins never have unrestricted access to private patient medical records.'
             : 'Enter your admin passcode to verify Gujarat hospitals and view audited system metrics.'}
         </p>
         {error && (
           <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{error}</p>
         )}
+        {status?.emailLogin && (
+          <form onSubmit={handleEmailLogin} className="space-y-3 pb-4 border-b border-[#dce6df]">
+            <input
+              type="email"
+              required
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Admin email"
+              aria-label="Admin email"
+              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
+            />
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password"
+              aria-label="Admin password"
+              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[44px] rounded-xl bg-[#15803d] text-white text-sm font-semibold cursor-pointer"
+            >
+              Sign In with Email
+            </button>
+          </form>
+        )}
         <form onSubmit={handleAuth} className="space-y-3">
           <input
             type="password"
             required
-            minLength={6}
+            minLength={status && !status.claimed ? 10 : 1}
             value={passcode}
             onChange={(e) => setPasscode(e.target.value)}
             placeholder="Admin passcode"
@@ -320,7 +568,7 @@ export function AdminView() {
         <button
           type="button"
           onClick={() => {
-            setAdminToken(null);
+            signOutAdmin();
             setOverview(null);
           }}
           className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
@@ -350,6 +598,12 @@ export function AdminView() {
         </div>
       </div>
 
+      {error && (
+        <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">{error}</p>
+      )}
+
+      <AdminDoctorsPanel />
+
       <form onSubmit={addHospital} className="rounded-2xl bg-white border border-[#dce6df] p-5 space-y-3">
         <h2 className="text-sm font-semibold text-[#0e3a20]">Add Single Hospital Listing</h2>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -375,14 +629,19 @@ export function AdminView() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleDownloadSampleCsv}
-            className="min-h-[40px] px-3.5 rounded-xl border border-[#dce6df] bg-[#f6faf7] text-xs font-medium text-[#0e3a20] inline-flex items-center gap-1.5 hover:bg-[#e8f2ec] cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Sample CSV</span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {(['sample', 'export'] as const).map((file) => (
+              <button
+                key={file}
+                type="button"
+                onClick={() => downloadCsv(file)}
+                className="min-h-[40px] px-3.5 rounded-xl border border-[#dce6df] bg-[#f6faf7] text-xs font-medium text-[#0e3a20] inline-flex items-center gap-1.5 hover:bg-[#e8f2ec] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{file === 'sample' ? 'Sample CSV' : 'Export CSV'}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

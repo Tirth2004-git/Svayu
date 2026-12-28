@@ -1,22 +1,23 @@
 import { ShieldCheck, Trash2, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiFetch, setAuthToken } from '../lib/api';
+import { apiFetch, clearDeviceData } from '../lib/api';
 import { LANGUAGES, T } from '../lib/i18n';
 import type { AuthUser, Language, PatientProfile } from '../types';
+import { DoctorAccessPanel } from './DoctorAccessPanel';
 
 export function ProfileView({
   language,
   onLanguageChange,
   profile,
   user,
-  onAuthChange,
+  onSignOut,
   onRefresh,
 }: {
   language: Language;
   onLanguageChange: (lang: Language) => void;
   profile: PatientProfile;
-  user: AuthUser | null;
-  onAuthChange: (u: AuthUser | null) => void;
+  user: AuthUser;
+  onSignOut: (message?: string) => void;
   onRefresh: () => void;
 }) {
   const t = T[language];
@@ -26,13 +27,6 @@ export function ProfileView({
   const [savedMsg, setSavedMsg] = useState('');
   const [error, setError] = useState('');
   const [confirmErase, setConfirmErase] = useState(false);
-
-  // Optional sign in / register state
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [authName, setAuthName] = useState('');
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authMsg, setAuthMsg] = useState('');
 
   useEffect(() => {
     setForm(profile);
@@ -73,41 +67,16 @@ export function ProfileView({
     }
   };
 
-  const handleAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setAuthMsg('');
-    try {
-      const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const payload =
-        authMode === 'login'
-          ? { email: authEmail, password: authPassword }
-          : { name: authName, email: authEmail, password: authPassword };
-      const res = await apiFetch<{ token: string; user: AuthUser }>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      setAuthToken(res.token);
-      onAuthChange(res.user);
-      setAuthMsg(`Signed in as ${res.user.name}`);
-      setAuthPassword('');
-      onRefresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
-    }
-  };
-
-  const handleLogout = () => {
-    setAuthToken(null);
-    onAuthChange(null);
-    onRefresh();
-  };
-
   const handleErase = async () => {
-    await apiFetch('/api/patient/data', { method: 'DELETE' });
-    setConfirmErase(false);
-    setSavedMsg('All personal medical records were cleared.');
-    onRefresh();
+    setSavedMsg('');
+    setError('');
+    try {
+      await apiFetch('/api/patient/data', { method: 'DELETE' });
+      clearDeviceData();
+      onSignOut('All your data and your account were erased.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not erase your data');
+    }
   };
 
   return (
@@ -221,96 +190,38 @@ export function ProfileView({
 
         {confirmErase && (
           <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-red-800">This clears all your symptoms, reports, medicines, vitals, and timeline entries permanently.</p>
+            <p className="text-sm text-red-800">This permanently erases your health records, reminders, recipes, and the family members you added{user ? ', and deletes your account' : ''}. It cannot be undone.</p>
             <button
               type="button"
               onClick={handleErase}
               className="min-h-[40px] px-4 rounded-lg bg-red-600 text-white text-sm font-semibold cursor-pointer"
             >
-              Confirm Clear All
+              Erase Everything
             </button>
           </div>
         )}
       </form>
 
-      {/* Optional Account Login / Registration */}
+      <DoctorAccessPanel />
+
+      {/* Account */}
       <section className="rounded-2xl bg-white border border-[#dce6df] p-5 sm:p-6 space-y-4">
         <div className="flex items-center gap-2">
           <User className="w-5 h-5 text-[#15803d]" />
           <h2 className="text-base font-semibold text-[#0e3a20]">{t.profile.signInTitle}</h2>
         </div>
-
-        {user ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-[#112217]">
-              Signed in as <strong>{user.name}</strong> ({user.email})
-            </p>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleAuth} className="space-y-3">
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setAuthMode('login')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  authMode === 'login' ? 'bg-[#15803d] text-white' : 'bg-[#f0fdf4] text-[#4b6353]'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthMode('register')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  authMode === 'register' ? 'bg-[#15803d] text-white' : 'bg-[#f0fdf4] text-[#4b6353]'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {authMode === 'register' && (
-                <input
-                  required
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  placeholder="Full Name"
-                  className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-                />
-              )}
-              <input
-                required
-                type="email"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="Email"
-                className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-              />
-              <input
-                required
-                type="password"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Password (6+ chars)"
-                className="min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-              />
-            </div>
-            {authMsg && <p className="text-xs text-[#15803d]">{authMsg}</p>}
-            <button
-              type="submit"
-              className="min-h-[42px] px-5 rounded-xl bg-[#15803d] text-white text-sm font-semibold cursor-pointer"
-            >
-              {authMode === 'login' ? 'Sign In' : 'Create Account'}
-            </button>
-          </form>
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#112217]">
+            Signed in as <strong>{user.name}</strong> ({user.email})
+          </p>
+          <button
+            type="button"
+            onClick={() => onSignOut()}
+            className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
       </section>
     </div>
   );

@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, fileToBase64 } from '../lib/api';
-import { T } from '../lib/i18n';
+import { T, STATUS_TEXT } from '../lib/i18n';
 import { getNowInTimezone } from '../lib/notifications';
 import { startVoiceCapture } from '../lib/speech';
 import type {
@@ -252,7 +252,8 @@ export function NutritionView({
   }, [q, category, dietTypeFilter, favOnly, sort]);
 
   useEffect(() => {
-    apiFetch<{
+    let current = true;
+    const timer = window.setTimeout(() => apiFetch<{
       foods: FoodItem[];
       totalCount: number;
       filteredCount: number;
@@ -261,6 +262,7 @@ export function NutritionView({
       `/api/nutrition/foods?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}&dietType=${dietTypeFilter}&favOnly=${favOnly}&sort=${sort}&limit=${limit}`
     )
       .then((res) => {
+        if (!current) return;
         setFoods(res.foods);
         setTotalCount(res.totalCount);
         setFilteredCount(res.filteredCount);
@@ -268,8 +270,12 @@ export function NutritionView({
           setCategories(res.categories);
         }
       })
-      .catch(() => {});
-  }, [q, category, dietTypeFilter, favOnly, sort, limit, dbRefreshTick]);
+      .catch(() => current && setError(STATUS_TEXT[language].loadFailed)), 200);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [q, category, dietTypeFilter, favOnly, sort, limit, dbRefreshTick, language]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -328,10 +334,12 @@ export function NutritionView({
     fiberG?: number;
     isPhotoEstimate?: boolean;
   }) => {
-    await apiFetch('/api/nutrition/log', {
-      method: 'POST',
-      body: JSON.stringify(item),
-    });
+    try {
+      await apiFetch('/api/nutrition/log', { method: 'POST', body: JSON.stringify(item) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save this entry.');
+      return;
+    }
     if (item.mealType !== 'water') {
       showToast(`Logged ${item.foodName} (${item.mealType}).`);
     } else {

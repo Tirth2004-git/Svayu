@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { AI_TEXT } from '../lib/aiText';
 import { apiFetch, fileToBase64 } from '../lib/api';
 import { T } from '../lib/i18n';
 import { getNowInTimezone, MEAL_LABELS, NOTIF_TEXT } from '../lib/notifications';
@@ -32,6 +33,7 @@ import type {
 } from '../types';
 import { BodyDiagram } from './BodyDiagram';
 import { EmergencyBanner } from './EmergencyBanner';
+import { SourceList } from './SourceList';
 
 interface ChatItem {
   role: 'user' | 'assistant';
@@ -184,10 +186,13 @@ export function AssistantView({
   const t = T[language];
   const speakUi = SPEAK_UI[language];
   const notifCopy = NOTIF_TEXT[language];
+  const text = AI_TEXT[language];
   const [bodyLocation, setBodyLocation] = useState('Knees / Legs');
   const [severity, setSeverity] = useState<'mild' | 'moderate' | 'severe'>('mild');
   const [duration, setDuration] = useState('');
   const [associated, setAssociated] = useState('');
+  const [age, setAge] = useState('');
+  const [riskFactors, setRiskFactors] = useState('');
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -225,7 +230,7 @@ export function AssistantView({
     setMedDraft({
       key,
       med,
-      prescribedDose: med.typicalDose || '1 dose',
+      prescribedDose: med.typicalDose || '',
       foodTiming: med.foodTiming || 'after_food',
       reminderTimes: med.reminderTimes && med.reminderTimes.length > 0 ? [...med.reminderTimes] : ['08:00'],
       startDate: getNowInTimezone(timezone).date,
@@ -239,6 +244,10 @@ export function AssistantView({
     if (!medDraft) return;
     if (!medDraft.doctorConfirmed) {
       setError('Please confirm that you will consult a qualified doctor first before adding this medicine.');
+      return;
+    }
+    if (!medDraft.prescribedDose.trim()) {
+      setError('Enter the dose your doctor gave you.');
       return;
     }
     const cleanTimes = Array.from(new Set(medDraft.reminderTimes.filter(Boolean))).sort();
@@ -266,7 +275,7 @@ export function AssistantView({
           genericName: medDraft.med.genericName || '',
           medicineType: medDraft.med.medicineType || 'tablet',
           strength: medDraft.med.strength || '',
-          prescribedDose: medDraft.prescribedDose.trim() || '1 dose',
+          prescribedDose: medDraft.prescribedDose.trim(),
           frequency: freqLabel,
           frequencyPreset: medDraft.med.frequencyPreset || 'custom',
           reminderTimes: cleanTimes,
@@ -428,6 +437,8 @@ export function AssistantView({
           duration,
           severity,
           associatedSymptoms: associated,
+          age: /^\d{1,3}$/.test(age) && Number(age) <= 120 ? Number(age) : undefined,
+          riskFactors,
           history: nextHistory.slice(0, -1).map((m) => ({ role: m.role, text: m.text })),
           forceAnalysis,
           imageBase64: attached?.base64,
@@ -457,6 +468,8 @@ export function AssistantView({
     setInput('');
     setDuration('');
     setAssociated('');
+    setAge('');
+    setRiskFactors('');
     setError('');
     setActionBanner(null);
     setMedDraft(null);
@@ -548,6 +561,33 @@ export function AssistantView({
             />
           </div>
           <div>
+            <label htmlFor="assistant-age" className="block text-xs font-medium text-[#4b6353] mb-1.5">
+              {text.age}
+            </label>
+            <input
+              id="assistant-age"
+              type="text"
+              inputMode="numeric"
+              maxLength={3}
+              value={age}
+              onChange={(e) => setAge(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
+            />
+          </div>
+          <div>
+            <label htmlFor="assistant-risks" className="block text-xs font-medium text-[#4b6353] mb-1.5">
+              {text.riskFactors}
+            </label>
+            <input
+              id="assistant-risks"
+              type="text"
+              maxLength={500}
+              value={riskFactors}
+              onChange={(e) => setRiskFactors(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
+            />
+          </div>
+          <div>
             <label className="block text-xs font-medium text-[#4b6353] mb-1.5">Severity</label>
             <div className="grid grid-cols-3 gap-1 p-1 bg-[#f0fdf4] rounded-xl border border-[#dce6df]">
               {(['mild', 'moderate', 'severe'] as const).map((s) => (
@@ -632,7 +672,7 @@ export function AssistantView({
               {msg.structured?.followUpQuestions && msg.structured.followUpQuestions.length > 0 && (
                 <div className="mt-4 pt-4 border-t border-[#dce6df] space-y-2">
                   <p className="text-xs font-semibold text-[#15803d]">
-                    Please answer to help narrow possibilities:
+                    {text.answerThese}
                   </p>
                   <ul className="space-y-1.5 text-sm text-[#112217]">
                     {msg.structured.followUpQuestions.map((q, qi) => (
@@ -658,7 +698,7 @@ export function AssistantView({
                   {msg.structured.possibleConditions.length > 0 && (
                     <div>
                       <h3 className="text-sm font-semibold text-[#0e3a20]">
-                        Possible Conditions (Not a confirmed diagnosis)
+                        {text.possible}
                       </h3>
                       <div className="mt-2 divide-y divide-[#dce6df]">
                         {msg.structured.possibleConditions.map((c, ci) => (
@@ -666,6 +706,20 @@ export function AssistantView({
                             <div>
                               <p className="text-sm font-semibold text-[#112217]">{c.name}</p>
                               <p className="text-xs text-[#4b6353] mt-0.5">{c.why}</p>
+                              {c.supportingSymptoms?.length > 0 && (
+                                <p className="text-xs text-[#112217] mt-0.5">
+                                  {text.supporting}: {c.supportingSymptoms.join(' · ')}
+                                </p>
+                              )}
+                              {c.libraryId && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigate('library', c.libraryId)}
+                                  className="mt-1 text-xs font-medium text-[#15803d] underline cursor-pointer"
+                                >
+                                  {text.readMore}
+                                </button>
+                              )}
                             </div>
                             <span
                               className={`text-xs font-medium shrink-0 ${
@@ -676,7 +730,7 @@ export function AssistantView({
                                   : 'text-[#15803d]'
                               }`}
                             >
-                              {c.urgency === 'urgent' ? 'Urgent care' : c.urgency === 'soon' ? 'See doctor soon' : 'Routine review'}
+                              {text.urgency[c.urgency] ?? text.urgency.soon}
                             </span>
                           </div>
                         ))}
@@ -684,9 +738,45 @@ export function AssistantView({
                     </div>
                   )}
 
+                  <div
+                    className={`p-4 rounded-xl border ${
+                      ['now', 'today'].includes(msg.structured.consultation.when)
+                        ? 'border-red-200 bg-red-50'
+                        : 'border-[#15803d]/30 bg-[#f0fdf4]'
+                    }`}
+                  >
+                    <h4 className="text-sm font-semibold text-[#0e3a20]">
+                      {text.doctorVisit}: {text.when[msg.structured.consultation.when]}
+                    </h4>
+                    {msg.structured.consultation.reason && (
+                      <p className="mt-1 text-sm text-[#112217]">{msg.structured.consultation.reason}</p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {(
+                      [
+                        [text.nextSteps, msg.structured.nextSteps],
+                        [text.risks, msg.structured.riskIndicators],
+                        [text.missing, msg.structured.missingInformation],
+                      ] as const
+                    )
+                      .filter(([, items]) => items.length > 0)
+                      .map(([title, items]) => (
+                        <div key={title} className="p-4 rounded-xl border border-[#dce6df]">
+                          <h4 className="text-sm font-semibold text-[#0e3a20]">{title}</h4>
+                          <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
+                            {items.map((item, i) => (
+                              <li key={i}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-4 rounded-xl bg-[#f6faf7] border border-[#dce6df]">
-                      <h4 className="text-sm font-semibold text-[#0e3a20]">Home Care — What to do</h4>
+                      <h4 className="text-sm font-semibold text-[#0e3a20]">{text.homeCare}</h4>
                       <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
                         {msg.structured.homeCare.doList.map((item, i) => (
                           <li key={i}>{item}</li>
@@ -697,7 +787,7 @@ export function AssistantView({
                       </p>
                     </div>
                     <div className="p-4 rounded-xl bg-[#f6faf7] border border-[#dce6df]">
-                      <h4 className="text-sm font-semibold text-[#0e3a20]">What to avoid & warning signs</h4>
+                      <h4 className="text-sm font-semibold text-[#0e3a20]">{text.avoid}</h4>
                       <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
                         {msg.structured.homeCare.avoidList.map((item, i) => (
                           <li key={i}>{item}</li>
@@ -712,7 +802,7 @@ export function AssistantView({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-4 rounded-xl border border-[#dce6df]">
                       <h4 className="text-xs font-semibold text-[#15803d]">
-                        Evidence-supported medical & generic info
+                        {text.evidence}
                       </h4>
                       <p className="mt-1.5 text-sm text-[#112217] leading-relaxed">
                         {msg.structured.treatmentSystems.evidenceSupported}
@@ -720,7 +810,7 @@ export function AssistantView({
                     </div>
                     <div className="p-4 rounded-xl border border-[#dce6df] bg-[#fafafa]">
                       <h4 className="text-xs font-semibold text-[#4b6353]">
-                        Traditional / limited-evidence (Ayurvedic & Homeopathic)
+                        {text.traditional}
                       </h4>
                       <p className="mt-1.5 text-sm text-[#4b6353] leading-relaxed">
                         {msg.structured.treatmentSystems.traditionalLimitedEvidence}
@@ -735,7 +825,7 @@ export function AssistantView({
                         <div className="flex items-center gap-2">
                           <Pill className="w-5 h-5 text-[#15803d]" />
                           <h3 className="text-sm sm:text-base font-semibold text-[#0e3a20]">
-                            Suggested Medicine Options (Reference Data)
+                            {text.medicines}
                           </h3>
                         </div>
                         <button
@@ -744,14 +834,14 @@ export function AssistantView({
                           className="text-xs font-semibold text-[#15803d] hover:underline inline-flex items-center gap-1 cursor-pointer"
                         >
                           <CalendarClock className="w-3.5 h-3.5" />
-                          <span>View Time Schedule</span>
+                          <span>{text.viewSchedule}</span>
                         </button>
                       </div>
 
                       <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                         <p className="leading-relaxed">
-                          <strong>Consult a doctor first:</strong> These medicines are educational reference options matched to your symptoms and Svayu medical data — <strong>not a confirmed prescription</strong>. Always confirm suitability, dosage, and allergies with a qualified doctor before taking any medicine.
+                          {text.doctorFirst}
                         </p>
                       </div>
 
@@ -770,17 +860,16 @@ export function AssistantView({
                                   <p className="text-sm sm:text-base font-semibold text-[#0e3a20]">
                                     {med.name} {med.strength}
                                     <span className="ml-2 text-xs font-medium text-[#4b6353]">
-                                      · {med.otcOrRx === 'OTC' ? 'OTC' : 'Prescription (Rx)'} · {med.system}
+                                      · {med.otcOrRx === 'OTC' ? 'OTC' : text.prescriptionOnly} · {med.system}
                                       {med.referenceMatched ? ' · Svayu Ref' : ''}
                                     </span>
                                   </p>
                                   {med.genericName && (
-                                    <p className="text-xs text-[#4b6353]">Generic: {med.genericName}</p>
+                                    <p className="text-xs text-[#4b6353]">{text.generic}: {med.genericName}</p>
                                   )}
                                   <p className="text-xs text-[#112217] tabular-nums">
-                                    <strong>{med.typicalDose}</strong> ({med.medicineType}) ·{' '}
-                                    {notifCopy.foodTiming[med.foodTiming]} · Schedule:{' '}
-                                    <strong className="text-[#15803d]">{med.reminderTimes.join(', ')}</strong>
+                                    {med.medicineType} · {notifCopy.foodTiming[med.foodTiming]} ·{' '}
+                                    <strong>{text.doseByDoctor}</strong>
                                   </p>
                                 </div>
 
@@ -794,16 +883,16 @@ export function AssistantView({
                                   }`}
                                 >
                                   {isAdded ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                                  <span>{isAdded ? 'Added to Schedule' : 'Add to Time Schedule'}</span>
+                                  <span>{isAdded ? text.added : text.addToSchedule}</span>
                                 </button>
                               </div>
 
                               <div className="text-xs text-[#4b6353] space-y-1">
                                 <p>
-                                  <span className="font-medium text-[#112217]">Why suggested:</span> {med.purpose}
+                                  <span className="font-medium text-[#112217]">{text.whySuggested}</span> {med.purpose}
                                 </p>
                                 <p>
-                                  <span className="font-medium text-[#112217]">Precautions:</span> {med.precautions}
+                                  <span className="font-medium text-[#112217]">{text.precautions}</span> {med.precautions}
                                 </p>
                                 <p className="text-amber-800 font-medium">{med.consultDoctorNote}</p>
                               </div>
@@ -816,6 +905,7 @@ export function AssistantView({
                                       <input
                                         type="text"
                                         value={medDraft.prescribedDose}
+                                        placeholder="As your doctor wrote it"
                                         onChange={(e) => setMedDraft({ ...medDraft, prescribedDose: e.target.value })}
                                         className="w-full min-h-[40px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-xs sm:text-sm"
                                       />
@@ -958,7 +1048,7 @@ export function AssistantView({
                             <div className="flex items-center gap-2">
                               <Utensils className="w-5 h-5 text-[#15803d]" />
                               <h3 className="text-sm sm:text-base font-semibold text-[#0e3a20]">
-                                Recommended Food & Nutrition Plan
+                                {text.food}
                               </h3>
                             </div>
                             {msg.structured.suggestedNutrition.summary && (
@@ -978,13 +1068,13 @@ export function AssistantView({
                             ) : (
                               <CalendarClock className="w-4 h-4" />
                             )}
-                            <span>Add All Meals to Timetable</span>
+                            <span>{text.addAllMeals}</span>
                           </button>
                         </div>
 
                         {msg.structured.suggestedNutrition.avoidFoods.length > 0 && (
                           <p className="text-xs text-red-800 bg-red-50/70 border border-red-200/70 rounded-xl px-3 py-2">
-                            <strong>Foods to limit / avoid:</strong>{' '}
+                            <strong>{text.avoidFoods}</strong>{' '}
                             {msg.structured.suggestedNutrition.avoidFoods.join(' · ')}
                           </p>
                         )}
@@ -1026,7 +1116,7 @@ export function AssistantView({
                                   ) : (
                                     <Plus className="w-3.5 h-3.5" />
                                   )}
-                                  <span>{isAdded ? 'Added' : 'Add to Timetable'}</span>
+                                  <span>{isAdded ? text.added : text.addMeal}</span>
                                 </button>
                               </div>
                             );
@@ -1035,12 +1125,14 @@ export function AssistantView({
                       </div>
                     )}
 
+                  <SourceList sources={msg.structured.sources ?? []} language={language} />
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <div className="text-sm text-[#112217]">
-                      <span className="text-[#4b6353]">Suggested tests:</span>{' '}
-                      {msg.structured.recommendedTests.join(' · ') || 'Ask your physician'}
+                      <span className="text-[#4b6353]">{text.tests}</span>{' '}
+                      {msg.structured.recommendedTests.join(' · ') || text.askDoctor}
                       <br />
-                      <span className="text-[#4b6353]">Specialist:</span>{' '}
+                      <span className="text-[#4b6353]">{text.specialist}</span>{' '}
                       <strong className="text-[#0e3a20]">{msg.structured.recommendedSpecialist}</strong>
                     </div>
                     {msg.structured.recommendedSpecialist && (
@@ -1050,12 +1142,17 @@ export function AssistantView({
                         className="min-h-[44px] px-4 py-2 rounded-xl bg-[#15803d] text-white text-sm font-medium inline-flex items-center gap-2 hover:bg-[#166534] cursor-pointer"
                       >
                         <Building2 className="w-4 h-4" />
-                        <span>Find Verified Hospitals</span>
+                        <span>{text.findHospitals}</span>
                       </button>
                     )}
                   </div>
 
-                  <p className="text-xs text-[#4b6353]">{t.assistant.notDiagnosis}</p>
+                  {msg.structured.uncertainty && (
+                    <p className="text-sm text-[#112217]">
+                      <span className="font-semibold">{text.uncertainty}</span> {msg.structured.uncertainty}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#4b6353]">{msg.structured.disclaimer}</p>
                 </div>
               )}
             </div>

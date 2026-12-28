@@ -6,6 +6,7 @@ export type NavSection =
   | 'assistant'
   | 'vitals'
   | 'reports'
+  | 'library'
   | 'medicines'
   | 'reminders'
   | 'family'
@@ -96,7 +97,19 @@ export interface AssistantResponse {
   stage: 'followup' | 'analysis' | 'emergency';
   reply: string;
   followUpQuestions: string[];
-  possibleConditions: Array<{ name: string; why: string; urgency: 'routine' | 'soon' | 'urgent' }>;
+  possibleConditions: Array<{
+    name: string;
+    why: string;
+    supportingSymptoms: string[];
+    urgency: 'routine' | 'soon' | 'urgent';
+    /** The health library's page about it, when there is one. */
+    libraryId?: string;
+  }>;
+  missingInformation: string[];
+  riskIndicators: string[];
+  nextSteps: string[];
+  consultation: { when: 'now' | 'today' | 'this_week' | 'routine'; reason: string };
+  uncertainty: string;
   causesAndRiskFactors: string[];
   warningSigns: string[];
   recommendedTests: string[];
@@ -116,6 +129,7 @@ export interface AssistantResponse {
     traditionalLimitedEvidence: string;
   };
   disclaimer: string;
+  sources?: KnowledgeSource[];
 }
 
 export interface LabTestRow {
@@ -143,6 +157,8 @@ export interface MedicalReport {
   aiExplanation: string;
   comparisonNote: string;
   doctorQuestions: string[];
+  uploadId?: string;
+  doctorReviewStatus?: 'not_reviewed' | 'reviewed';
 }
 
 export type MedicineFormType =
@@ -480,8 +496,8 @@ export interface HospitalRecord {
   departments: string[];
   specialties: string[];
   doctors: string[];
-  lat: number;
-  lng: number;
+  lat?: number;
+  lng?: number;
   verificationStatus: 'verified' | 'pending' | 'unverified';
   verifiedAt?: string;
   sourceRef: string;
@@ -534,6 +550,7 @@ export interface DoctorSummaryRecord {
   vitalsSnapshot: string[];
   questionsForDoctor: string[];
   approvedByPatient: boolean;
+  reviewedAt?: string;
 }
 
 export interface AuditLog {
@@ -670,6 +687,8 @@ export interface FamilyOverviewPayload {
   members: FamilyMemberPublic[];
   todaySchedule: Array<{
     key: string;
+    /** The member's own date, which can differ from the reader's. */
+    date: string;
     memberId: string;
     memberName: string;
     relationship: string;
@@ -711,3 +730,29 @@ export interface FamilyOverviewPayload {
   };
 }
 
+
+export interface KnowledgeSource {
+  title: string;
+  publisher: string;
+  url: string;
+  publishedOn: string;
+  checkedOn: string;
+  mayBeOutdated: boolean;
+}
+
+export interface LibraryEntry {
+  id: string;
+  name: string;
+  /** `source` is a position in `sources`. */
+  sections: Array<{ key: string; items: Array<{ text: string; source: number }> }>;
+  review: { reviewer: string; registrationNumber: string; reviewedOn: string } | null;
+  genericName?: string;
+  brands?: string[];
+  sources: KnowledgeSource[];
+}
+
+export interface ReadingAlert {
+  level: 'emergency' | 'doctor';
+  message: Record<Language, string>;
+  source: { title: string; publisher: string; url: string };
+}

@@ -34,6 +34,8 @@ import {
   speakReminderVoice,
   timeToMinutes,
 } from '../lib/notifications';
+import { enablePush } from '../lib/push';
+import { ClosedAppReminders } from './ClosedAppReminders';
 import type {
   DashboardPayload,
   DietReminderSchedule,
@@ -130,7 +132,7 @@ export function RemindersView({
   const [medName, setMedName] = useState('');
   const [medType, setMedType] = useState<MedicineFormType>('tablet');
   const [medStrength, setMedStrength] = useState('');
-  const [medDose, setMedDose] = useState('1 tablet');
+  const [medDose, setMedDose] = useState('');
   const [freqPreset, setFreqPreset] = useState<FrequencyPreset>('twice');
   const [reminderTimes, setReminderTimes] = useState<string[]>(['08:00', '20:00']);
   const [foodTiming, setFoodTiming] = useState<'before_food' | 'after_food' | 'with_food'>('after_food');
@@ -327,7 +329,7 @@ export function RemindersView({
     setMedName('');
     setMedType('tablet');
     setMedStrength('');
-    setMedDose('1 tablet');
+    setMedDose('');
     setFreqPreset('twice');
     setReminderTimes(['08:00', '20:00']);
     setFoodTiming('after_food');
@@ -342,7 +344,7 @@ export function RemindersView({
     setMedName(med.name);
     setMedType(med.medicineType || 'tablet');
     setMedStrength(med.strength || '');
-    setMedDose(med.prescribedDose || '1 tablet');
+    setMedDose(med.prescribedDose);
     setFreqPreset(med.frequencyPreset || 'custom');
     setReminderTimes(med.reminderTimes && med.reminderTimes.length > 0 ? [...med.reminderTimes] : ['08:00']);
     setFoodTiming(med.foodTiming);
@@ -489,7 +491,10 @@ export function RemindersView({
   const requestPerm = async () => {
     setError('');
     const report = await requestNotificationPermissionDetailed();
-    setNotifReport(report);
+    if (report.permission === 'granted') {
+      await enablePush().catch(() => {}); // The settings tab shows whether this device is on
+    }
+    setNotifReport({ ...report });
     if (report.permission === 'granted') {
       flash(report.guidance);
     } else {
@@ -1295,6 +1300,8 @@ export function RemindersView({
               )}
             </p>
           </section>
+
+          <ClosedAppReminders permission={notifPerm} onMessage={flash} onError={setError} />
 
           <section className="rounded-2xl bg-white border border-[#dce6df] divide-y divide-[#dce6df]">
             {([

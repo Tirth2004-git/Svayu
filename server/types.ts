@@ -19,6 +19,7 @@ export interface PatientProfile {
   shareReportsConsent: boolean;
   analyticsConsent: boolean;
   language: Language;
+  photoUploadId?: string;
   updatedAt: string;
 }
 
@@ -63,6 +64,8 @@ export interface MedicalReport {
   aiExplanation: string;
   comparisonNote: string;
   doctorQuestions: string[];
+  uploadId?: string; // The original file, when it was stored
+  doctorReviewStatus?: 'not_reviewed' | 'reviewed';
 }
 
 export type MedicineFormType =
@@ -113,6 +116,8 @@ export interface MedicationLog {
   snoozedUntil?: string;
   snoozeMinutes?: number;
   loggedAt: string;
+  /** When the person answered. Absent when the server filled the entry in by itself. */
+  answeredAt?: string;
   date: string;
   note: string;
 }
@@ -152,6 +157,8 @@ export interface DietReminderLog {
   snoozeMinutes?: number;
   note: string;
   loggedAt: string;
+  /** When the person answered. Absent when the server filled the entry in by itself. */
+  answeredAt?: string;
 }
 
 export interface WaterReminderConfig {
@@ -174,6 +181,8 @@ export interface WaterReminderLog {
   snoozedUntil?: string;
   snoozeMinutes?: number;
   loggedAt: string;
+  /** When the person answered. Absent when the server filled the entry in by itself. */
+  answeredAt?: string;
 }
 
 export type NotificationSound = 'gentle' | 'chime' | 'bell' | 'drop' | 'silent';
@@ -212,6 +221,7 @@ export interface MedicineReference {
 
 export interface FoodItem {
   id: string;
+  ownerId?: string; // Set only on a patient's own recipe
   code?: string;
   name: string;
   regionalNames: string;
@@ -400,8 +410,8 @@ export interface HospitalRecord {
   departments: string[];
   specialties: string[];
   doctors: string[];
-  lat: number;
-  lng: number;
+  lat?: number;
+  lng?: number;
   verificationStatus: 'verified' | 'pending' | 'unverified';
   verifiedAt?: string;
   sourceRef: string;
@@ -454,12 +464,16 @@ export interface DoctorSummaryRecord {
   vitalsSnapshot: string[];
   questionsForDoctor: string[];
   approvedByPatient: boolean;
+  reviewedByDoctorId?: string;
+  reviewedAt?: string;
 }
 
 export interface AuditLog {
   id: string;
   timestamp: string;
-  actorRole: UserRole;
+  actorRole: UserRole | 'family_member' | 'caregiver';
+  actorId?: string;
+  outcome?: 'allowed' | 'refused';
   actorName: string;
   action: string;
   target: string;
@@ -473,6 +487,19 @@ export interface UserAccount {
   role: UserRole;
   passwordHash: string;
   passwordSalt: string;
+  createdAt: string;
+  accountStatus?: 'active' | 'disabled';
+  /** Raised to end every session of the account. */
+  sessionVersion?: number;
+  // Doctor accounts only
+  doctorStatus?: 'pending' | 'approved' | 'rejected';
+  registrationNumber?: string;
+}
+
+export interface DoctorGrant {
+  id: string;
+  patientId: string;
+  doctorUserId: string;
   createdAt: string;
 }
 
@@ -572,6 +599,8 @@ export interface FamilyDoseLog {
   acknowledgedByMemberId?: string;
   noteEncrypted?: string;
   loggedAt: string;
+  /** When the person answered. Absent when the server filled the entry in by itself. */
+  answeredAt?: string;
 }
 
 export type FamilyNotificationStatus =
@@ -604,8 +633,69 @@ export interface FamilyNotificationDelivery {
   acknowledgedAt?: string;
 }
 
+/** One browser or installed app that receives medicine reminders while Svayu is closed. */
+export interface PushSubscriptionRecord {
+  id: string;
+  patientId: string;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+/** One reminder for one device. Prevents repeats and authorises the notification's buttons. */
+export interface PushDeliveryRecord {
+  key: string;
+  subscriptionId: string;
+  patientId: string;
+  medicineId: string;
+  slot: MedicationLog['slot'];
+  reminderTime: string;
+  date: string;
+  tokenHash: string;
+  usedAction?: string;
+  status: 'retry' | 'sent' | 'failed';
+  attempts: number;
+  nextAttemptAt: number;
+  createdAt: number;
+}
+
+export type UploadKind = 'report' | 'prescription' | 'profile' | 'attachment';
+
+export interface UploadRecord {
+  id: string;
+  patientId: string;
+  kind: UploadKind;
+  publicId: string;
+  resourceType: 'image' | 'raw';
+  format: string;
+  mimeType: string;
+  bytes: number;
+  fileName: string;
+  createdAt: string;
+}
+
+export interface PrescriptionRecord {
+  id: string;
+  patientId: string;
+  createdAt: string;
+  doctorName: string;
+  medicines: Array<{
+    name: string;
+    strength: string;
+    prescribedDose: string;
+    frequency: string;
+    foodTiming: string;
+    instructions: string;
+  }>;
+  uploadId?: string;
+  verificationStatus: 'unverified' | 'confirmed_by_patient';
+}
+
+/** Every kind of record, by name. The JSON file used exactly this shape; MongoDB has one collection for each. */
 export interface StoreData {
   users: UserAccount[];
+  doctorGrants?: DoctorGrant[];
   adminCredential: {
     hash: string;
     salt: string;
@@ -638,4 +728,8 @@ export interface StoreData {
   foodDatabase: FoodItem[];
   medicineReference: MedicineReference[];
   auditLogs: AuditLog[];
+  pushSubscriptions?: PushSubscriptionRecord[];
+  pushDeliveries?: PushDeliveryRecord[];
+  uploads?: UploadRecord[];
+  prescriptions?: PrescriptionRecord[];
 }

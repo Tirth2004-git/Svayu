@@ -202,6 +202,10 @@ export function getNowInTimezone(tz: string): { date: string; hhmm: string; minu
   };
 }
 
+export function dayBefore(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
 export function timeToMinutes(hhmm: string): number {
   const [h, m] = (hhmm || '00:00').split(':').map(Number);
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
@@ -353,8 +357,9 @@ export function diagnoseNotificationPermission(): NotificationPermissionReport {
       isSecureContext: secure,
       inIframe,
       swAvailable,
-      guidance:
-        'This WebView/browser does not expose system notifications. Install Svayu on Android Chrome for full alerts — in-app & voice reminders remain active.',
+      guidance: /iPhone|iPad|iPod/.test(navigator.userAgent)
+        ? 'On iPhone and iPad, add Svayu to your Home Screen and open it from there to allow notifications.'
+        : 'This WebView/browser does not expose system notifications. Install Svayu on Android Chrome for full alerts — in-app & voice reminders remain active.',
     };
   }
 
@@ -510,9 +515,12 @@ export function enqueueOfflineAction(action: QueuedReminderAction) {
   }
 }
 
-export function clearOfflineQueuedActions() {
+/** Removes only the given answers, so that one added in the meantime is not lost. */
+export function removeOfflineQueuedActions(done: QueuedReminderAction[]) {
   try {
-    localStorage.removeItem(QUEUE_KEY);
+    const gone = new Set(done.map((item) => JSON.stringify(item)));
+    const left = getOfflineQueuedActions().filter((item) => !gone.has(JSON.stringify(item)));
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(left));
   } catch {
     // ignore
   }
@@ -612,6 +620,9 @@ export async function fireSmartNotification(opts: {
   try {
     const reg = await ensureReminderServiceWorker();
     if (reg && 'showNotification' in reg) {
+      // The server's push for this dose is already on screen, and its buttons also work with the app closed
+      const shown = await reg.getNotifications({ tag: alert.key });
+      if (shown.some((n) => n.data?.actionToken)) return { ok: true, voicePlayed };
       await reg.showNotification(alert.title, notifOptions);
       return { ok: true, voicePlayed };
     }

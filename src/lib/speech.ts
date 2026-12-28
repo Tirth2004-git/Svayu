@@ -1,4 +1,5 @@
 import type { Language } from '../types';
+import { getAuthToken } from './api';
 
 const LOCALE_MAP: Record<Language, string> = {
   en: 'en-IN',
@@ -188,7 +189,7 @@ export async function playGeminiTTS(
     try {
       const res = await fetch('/api/ai/tts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getAuthToken() || ''}` },
         body: JSON.stringify({ text: clean, language }),
         signal: controller.signal,
       });

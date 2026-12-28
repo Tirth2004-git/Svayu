@@ -22,10 +22,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AI_TEXT } from '../lib/aiText';
 import { apiFetch } from '../lib/api';
 import { T } from '../lib/i18n';
-import type { Language, PatientProfile, VitalRecord, VitalType } from '../types';
+import type { KnowledgeSource, Language, PatientProfile, ReadingAlert, VitalRecord, VitalType } from '../types';
 import { EmergencyBanner } from './EmergencyBanner';
+import { SourceList } from './SourceList';
 
 const VITALS_IMG = '/src/assets/images/vitals_smartwatch_bp_1798128682832.jpg';
 
@@ -64,13 +66,14 @@ export function VitalsView({
   onRefresh: () => void;
 }) {
   const t = T[language];
+  const aiText = AI_TEXT[language].vitals;
   const [selectedType, setSelectedType] = useState<VitalType>('blood_pressure');
   const [showForm, setShowForm] = useState(false);
   const [value, setValue] = useState('');
   const [valueSecondary, setValueSecondary] = useState('');
   const [unit, setUnit] = useState('mmHg');
   const [context, setContext] = useState('Resting / sitting');
-  const [source, setSource] = useState<'self_reported' | 'doctor_entered' | 'device'>('self_reported');
+  const [source, setSource] = useState<'self_reported' | 'device'>('self_reported');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -81,7 +84,9 @@ export function VitalsView({
     trends: string[];
     abnormalReadings: string[];
     nextSteps: string[];
+    sources?: KnowledgeSource[];
   } | null>(null);
+  const [alert, setAlert] = useState<ReadingAlert | null>(null);
   const [range, setRange] = useState<'all' | '7d' | '30d' | '180d'>('all');
 
   const openAdd = (type: VitalType) => {
@@ -112,7 +117,7 @@ export function VitalsView({
     setSaving(true);
     setError('');
     try {
-      await apiFetch('/api/vitals', {
+      const saved = await apiFetch<{ alert?: ReadingAlert | null }>('/api/vitals', {
         method: 'POST',
         body: JSON.stringify({
           type: selectedType,
@@ -124,6 +129,7 @@ export function VitalsView({
           notes,
         }),
       });
+      setAlert(saved?.alert ?? null);
       setShowForm(false);
       setValue('');
       setValueSecondary('');
@@ -248,26 +254,50 @@ export function VitalsView({
         <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>
       )}
 
+      {alert && (
+        <div className="space-y-3">
+          <p
+            role="alert"
+            className="text-sm font-medium text-red-900 bg-red-50 border border-red-200 rounded-xl px-4 py-3"
+          >
+            {alert.message[language]}{' '}
+            <a href={alert.source.url} target="_blank" rel="noopener noreferrer" className="text-xs underline">
+              {alert.source.title}
+            </a>
+          </p>
+          {alert.level === 'emergency' && <EmergencyBanner language={language} compact />}
+        </div>
+      )}
+
       {aiResult && (
         <div className="space-y-3">
           {aiResult.urgentFlag && <EmergencyBanner language={language} compact />}
           <section className="rounded-2xl bg-white border border-[#15803d]/30 p-5 space-y-3">
-            <h2 className="text-base font-semibold text-[#0e3a20]">AI Health Vitals Review</h2>
+            <h2 className="text-base font-semibold text-[#0e3a20]">{aiText.review}</h2>
             <p className="text-sm text-[#112217] leading-relaxed">{aiResult.overview}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
               <div>
-                <p className="text-xs font-semibold text-[#15803d] mb-1">Observed Trends</p>
+                <p className="text-xs font-semibold text-[#15803d] mb-1">{aiText.trends}</p>
                 <ul className="list-disc list-inside space-y-1 text-[#112217]">
                   {aiResult.trends.map((item, i) => <li key={i}>{item}</li>)}
                 </ul>
               </div>
               <div>
-                <p className="text-xs font-semibold text-[#4b6353] mb-1">Suggested Follow-up</p>
+                <p className="text-xs font-semibold text-[#4b6353] mb-1">{aiText.followUp}</p>
                 <ul className="list-disc list-inside space-y-1 text-[#112217]">
                   {aiResult.nextSteps.map((item, i) => <li key={i}>{item}</li>)}
                 </ul>
               </div>
             </div>
+            {aiResult.abnormalReadings.length > 0 && (
+              <div className="text-sm">
+                <p className="text-xs font-semibold text-amber-800 mb-1">{aiText.abnormal}</p>
+                <ul className="list-disc list-inside space-y-1 text-[#112217]">
+                  {aiResult.abnormalReadings.map((item, i) => <li key={i}>{item}</li>)}
+                </ul>
+              </div>
+            )}
+            <SourceList sources={aiResult.sources ?? []} language={language} />
           </section>
         </div>
       )}
@@ -408,7 +438,6 @@ export function VitalsView({
                 className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
               >
                 <option value="self_reported">{t.vitals.selfReported}</option>
-                <option value="doctor_entered">{t.vitals.doctorEntered}</option>
                 <option value="device">{t.vitals.device}</option>
               </select>
             </div>

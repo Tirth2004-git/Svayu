@@ -19,9 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AI_TEXT } from '../lib/aiText';
 import { apiFetch, fileToBase64 } from '../lib/api';
 import { FAMILY_I18N } from '../lib/familyI18n';
-import { T } from '../lib/i18n';
+import { T, STATUS_TEXT } from '../lib/i18n';
 import {
   clearFiredKeysForItem,
   diagnoseNotificationPermission,
@@ -35,13 +36,17 @@ import { showLocalNotification } from '../lib/speech';
 import type {
   FamilyOverviewPayload,
   FrequencyPreset,
+  KnowledgeSource,
   Language,
+  LibraryEntry,
   MedicationLog,
   MedicineFormType,
   MedicineItem,
   MedicineReference,
 } from '../types';
+import { SavedPrescriptions } from './SavedPrescriptions';
 import { FamilyView } from './FamilyView';
+import { SourceList } from './SourceList';
 
 const PRESET_TIMES: Record<Exclude<FrequencyPreset, 'custom'>, string[]> = {
   once: ['08:00'],
@@ -258,6 +263,7 @@ export function MedicinesView({
   onOpenReminders?: () => void;
 }) {
   const t = T[language];
+  const aiText = AI_TEXT[language].medicine;
   const u = UI_COPY[language];
   const famT = FAMILY_I18N[language];
   const notifCopy = NOTIF_TEXT[language];
@@ -278,7 +284,7 @@ export function MedicinesView({
   const [name, setName] = useState('');
   const [strength, setStrength] = useState('');
   const [medType, setMedType] = useState<MedicineFormType>('tablet');
-  const [dose, setDose] = useState('1 tablet');
+  const [dose, setDose] = useState('');
   const [freqPreset, setFreqPreset] = useState<FrequencyPreset>('twice');
   const [reminderTimes, setReminderTimes] = useState<string[]>(['08:00', '20:00']);
   const [foodTiming, setFoodTiming] = useState<'before_food' | 'after_food' | 'with_food'>('after_food');
@@ -305,6 +311,12 @@ export function MedicinesView({
     precautions: string;
     conditionNote: string;
     safetyDisclaimer: string;
+    brandNames: string;
+    storage: string;
+    howToTake: string;
+    allergyWarning: boolean;
+    checked: LibraryEntry | null;
+    sources: KnowledgeSource[];
   } | null>(null);
 
   const loadFamilySnapshot = useCallback(async () => {
@@ -321,12 +333,17 @@ export function MedicinesView({
   }, [loadFamilySnapshot, tab]);
 
   useEffect(() => {
-    apiFetch<{ medicines: MedicineReference[] }>(
+    let current = true;
+    const timer = window.setTimeout(() => apiFetch<{ medicines: MedicineReference[] }>(
       `/api/medicines/reference?q=${encodeURIComponent(refQuery)}&system=${refSystem}`
     )
-      .then((res) => setRefList(res.medicines))
-      .catch(() => {});
-  }, [refQuery, refSystem]);
+      .then((res) => current && setRefList(res.medicines))
+      .catch(() => current && setError(STATUS_TEXT[language].loadFailed)), 200);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [refQuery, refSystem, language]);
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -390,7 +407,7 @@ export function MedicinesView({
     setName('');
     setStrength('');
     setMedType('tablet');
-    setDose('1 tablet');
+    setDose('');
     setFreqPreset('twice');
     setReminderTimes(['08:00', '20:00']);
     setFoodTiming('after_food');
@@ -405,7 +422,7 @@ export function MedicinesView({
     setName(med.name);
     setStrength(med.strength || '');
     setMedType(med.medicineType || 'tablet');
-    setDose(med.prescribedDose || '1 tablet');
+    setDose(med.prescribedDose);
     setFreqPreset(med.frequencyPreset || 'custom');
     setReminderTimes(med.reminderTimes && med.reminderTimes.length > 0 ? [...med.reminderTimes] : ['08:00']);
     setFoodTiming(med.foodTiming);
@@ -421,6 +438,7 @@ export function MedicinesView({
     if (preset !== 'custom') setReminderTimes([...PRESET_TIMES[preset]]);
   };
 
+  const [scanCount, setScanCount] = useState(0);
   const handleScanRx = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -446,10 +464,11 @@ export function MedicinesView({
       if (first) {
         setName(first.name);
         setStrength(first.strength);
-        setDose(first.prescribedDose || '1 tablet');
+        setDose(first.prescribedDose); // Left empty when it could not be read, never guessed
         setFoodTiming(first.foodTiming || 'after_food');
         setInstructions(first.instructions || '');
       }
+      setScanCount((n) => n + 1);
       setTab('add');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not scan prescription');
@@ -1061,6 +1080,7 @@ export function MedicinesView({
               <input
                 required
                 value={dose}
+                placeholder="1 tablet"
                 onChange={(e) => setDose(e.target.value)}
                 className="w-full min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-base"
               />
@@ -1193,6 +1213,8 @@ export function MedicinesView({
         </form>
       )}
 
+      {tab === 'add' && <SavedPrescriptions key={`${scanCount}:${language}`} language={language} />}
+
       {/* ---------- TAB 4: MEDICINE INFO LIBRARY ---------- */}
       {tab === 'library' && (
         <div className="space-y-4">
@@ -1243,15 +1265,41 @@ export function MedicinesView({
                     }`}
                   >
                     {aiMedResult.evidenceLevel === 'evidence_supported'
-                      ? 'Evidence-supported'
-                      : 'Traditional / limited evidence'}
+                      ? aiText.supported
+                      : aiText.limited}
                   </span>
                 </div>
-                <p className="text-sm text-[#112217]"><strong>Uses:</strong> {aiMedResult.indications}</p>
-                <p className="text-xs text-[#4b6353]"><strong>Contraindications:</strong> {aiMedResult.contraindications}</p>
-                <p className="text-xs text-[#4b6353]"><strong>Side effects:</strong> {aiMedResult.sideEffects}</p>
-                <p className="text-xs text-[#4b6353]"><strong>Interactions:</strong> {aiMedResult.interactions}</p>
-                <p className="text-xs text-[#112217]"><strong>Precautions:</strong> {aiMedResult.precautions}</p>
+                {aiMedResult.allergyWarning && (
+                  <p className="text-sm font-medium text-red-800 bg-red-50 border border-red-200 rounded-xl px-3 py-2" role="alert">
+                    {aiText.allergy}
+                  </p>
+                )}
+                <p className="text-sm text-[#112217]"><strong>{aiText.uses}</strong> {aiMedResult.indications}</p>
+                <p className="text-xs text-[#4b6353]"><strong>{aiText.contraindications}</strong> {aiMedResult.contraindications}</p>
+                <p className="text-xs text-[#4b6353]"><strong>{aiText.sideEffects}</strong> {aiMedResult.sideEffects}</p>
+                <p className="text-xs text-[#4b6353]"><strong>{aiText.interactions}</strong> {aiMedResult.interactions}</p>
+                <p className="text-xs text-[#112217]"><strong>{aiText.precautions}</strong> {aiMedResult.precautions}</p>
+                {(
+                  [
+                    [aiText.brands, aiMedResult.brandNames],
+                    [aiText.howToTake, aiMedResult.howToTake],
+                    [aiText.storage, aiMedResult.storage],
+                  ] as const
+                ).map(([title, value]) => value && (
+                  <p key={title} className="text-xs text-[#4b6353]"><strong>{title}</strong> {value}</p>
+                ))}
+                <p className="text-xs font-medium text-[#112217]">{aiText.noDose}</p>
+                {aiMedResult.checked && (
+                  <details className="rounded-xl border border-[#15803d]/30 bg-[#f0fdf4] px-3 py-2">
+                    <summary className="text-xs font-semibold text-[#15803d] cursor-pointer">{aiText.checked}</summary>
+                    <ul className="mt-2 space-y-1.5 text-xs text-[#112217]">
+                      {aiMedResult.checked.sections.flatMap((s) => s.items).map((item) => (
+                        <li key={item.text}>{item.text}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <SourceList sources={aiMedResult.sources} language={language} />
                 <p className="text-xs text-amber-800">{aiMedResult.safetyDisclaimer}</p>
               </div>
             )}

@@ -1,8 +1,15 @@
 import crypto from 'crypto';
 import express from 'express';
 import { z } from 'zod';
-import { getServerSecurityStatus, sendSmsWebhook } from './config.ts';
-import { addAuditLog, hashPassword, makeId, readStore, verifyPassword, verifyToken, writeStore } from './store.ts';
+import { deliverOtp, getServerSecurityStatus, otpConsoleLogEnabled } from './config.ts';
+import { decryptSensitive, encryptSensitive, isEncryptionConfigured } from './encryption.ts';
+import { otpLimit } from './middleware/limits.ts';
+import { ConflictError, findRecords, load, phoneLookup, RECORDS } from './repositories/records.ts';
+import { answerTime, keepsSavedAnswer, snoozeEnd } from './services/answers.ts';
+import { addAuditLog } from './services/audit.ts';
+import { accountOf } from './services/accounts.ts';
+import { hashPassword, signatureMatches, signBody, verifyPassword } from './services/auth.ts';
+import { endSession, sessionEnded } from './services/sessions.ts';
 import type {
   FamilyConsent,
   FamilyDevice,
@@ -15,51 +22,11 @@ import type {
   FamilyRole,
   Language,
 } from './types.ts';
-
-const PRIMARY_OWNER_ID = 'patient-primary';
-const FAMILY_TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-
-// ---------- AES-256-GCM Encryption Helpers ----------
-function getEncryptionKey(): Buffer | null {
-  const raw = process.env.HEALTH_DATA_ENCRYPTION_KEY?.trim();
-  if (!raw || raw.length < 16) return null;
-  return crypto.createHash('sha256').update(raw).digest();
-}
-
-export function isEncryptionConfigured(): boolean {
-  return getEncryptionKey() !== null;
-}
-
-export function encryptSensitive(plaintext: string): string {
-  const value = String(plaintext || '');
-  if (!value) return '';
-  const key = getEncryptionKey();
-  if (!key) return value; // Transparent preview mode when env key isn't set
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `enc:v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${encrypted.toString('base64url')}`;
-}
-
-export function decryptSensitive(stored: string): string {
-  if (!stored) return '';
-  if (!stored.startsWith('enc:v1:')) return stored;
-  const key = getEncryptionKey();
-  if (!key) return '[Encrypted — configure HEALTH_DATA_ENCRYPTION_KEY]';
-  const parts = stored.split(':');
-  if (parts.length !== 5) return '';
-  try {
-    const iv = Buffer.from(parts[2], 'base64url');
-    const tag = Buffer.from(parts[3], 'base64url');
-    const ciphertext = Buffer.from(parts[4], 'base64url');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-  } catch {
-    return '[Unable to decrypt record]';
-  }
-}
+import { route } from './utils/http.ts';
+import { makeId } from './utils/ids.ts';
+import { errorFields, logger } from './utils/logger.ts';
+import { dayBefore, daysAgo, lastDates } from './utils/time.ts';
+import { day, dayOrEmpty, pastMoment, timeOfDay, timezone } from './validators/common.ts';
 
 // ---------- Phone Normalization & Masking ----------
 export function normalizePhone(raw: string): string {
@@ -89,19 +56,19 @@ interface FamilyTokenClaims {
   familyGroupId: string;
   role: FamilyRole;
   memberId?: string;
-  name: string;
   exp: number;
 }
+
+const FAMILY_SESSION_MS = 7 * 24 * 60 * 60_000;
 
 function signFamilyToken(claims: Omit<FamilyTokenClaims, 'scope' | 'exp'>): string {
   const payload: FamilyTokenClaims = {
     ...claims,
     scope: 'family',
-    exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
+    exp: Date.now() + FAMILY_SESSION_MS,
   };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', FAMILY_TOKEN_SECRET).update(body).digest('base64url');
-  return `fam.${body}.${sig}`;
+  return `fam.${body}.${signBody(body)}`;
 }
 
 function verifyFamilyToken(token: string): FamilyTokenClaims | null {
@@ -109,10 +76,7 @@ function verifyFamilyToken(token: string): FamilyTokenClaims | null {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [, body, sig] = parts;
-  const expected = crypto.createHmac('sha256', FAMILY_TOKEN_SECRET).update(body).digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  if (!signatureMatches(body, sig)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as FamilyTokenClaims;
     if (parsed.scope !== 'family' || !parsed.exp || parsed.exp < Date.now()) return null;
@@ -123,58 +87,107 @@ function verifyFamilyToken(token: string): FamilyTokenClaims | null {
 }
 
 interface ResolvedActor {
+  /** The session token this person signed in with. */
+  token: string;
   userId: string;
   familyGroupId: string;
   role: FamilyRole;
   memberId?: string;
   name: string;
-  invalidToken?: boolean;
+  /** Set for invited people only; the owner is not a member of their own group. */
+  memberStatus?: FamilyMember['status'];
 }
 
-function resolveFamilyActor(req: express.Request): ResolvedActor {
-  const header = req.headers.authorization;
-  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
-  const rawToken =
-    header && header.startsWith('Bearer ') ? header.slice(7).trim() : queryToken || '';
-
-  if (!rawToken) {
-    return {
-      userId: PRIMARY_OWNER_ID,
-      familyGroupId: PRIMARY_OWNER_ID,
-      role: 'owner',
-      name: 'Family Owner',
-    };
+declare global {
+  namespace Express {
+    interface Request {
+      familyActor?: ResolvedActor;
+    }
   }
+}
+
+/** The person making this request. The router's first step refuses anyone it cannot identify. */
+function actorOf(req: express.Request): ResolvedActor {
+  if (!req.familyActor) throw new Error('Family route reached without a signed-in person');
+  return req.familyActor;
+}
+
+// Accounts and memberships are read again on every call, so a revoked member's
+// token stops working at once instead of lasting until it expires.
+function resolveFamilyActor(req: express.Request): Promise<ResolvedActor | null> {
+  const header = req.headers.authorization;
+  if (header?.startsWith('Bearer ')) return actorOfToken(header.slice(7).trim());
+  // EventSource cannot send headers, so the live stream opens with a ticket in its address instead
+  return actorOfToken(req.path === '/stream' ? useStreamTicket(String(req.query.ticket ?? '')) : '');
+}
+
+// ---------- Tickets for the live stream ----------
+// An address can end up in a proxy's log, so it carries a ticket that works once, within a minute,
+// and never the session token itself.
+const TICKET_MS = 60_000;
+const streamTickets = new Map<string, { token: string; expiresAt: number }>();
+
+function createStreamTicket(token: string): string {
+  for (const [key, { expiresAt }] of streamTickets) if (expiresAt < Date.now()) streamTickets.delete(key);
+  const ticket = crypto.randomBytes(32).toString('base64url');
+  streamTickets.set(ticket, { token, expiresAt: Date.now() + TICKET_MS });
+  return ticket;
+}
+
+function useStreamTicket(ticket: string): string {
+  const found = streamTickets.get(ticket);
+  streamTickets.delete(ticket);
+  return found && found.expiresAt > Date.now() ? found.token : '';
+}
+
+async function actorOfToken(rawToken: string): Promise<ResolvedActor | null> {
+  if (!rawToken) return null;
 
   const famClaims = verifyFamilyToken(rawToken);
   if (famClaims) {
+    const [[member], ended] = await Promise.all([
+      findRecords('familyMembers', { _id: famClaims.memberId ?? '', familyGroupId: famClaims.familyGroupId }),
+      sessionEnded(rawToken),
+    ]);
+    if (!member || ended || member.status === 'revoked') return null;
     return {
+      token: rawToken,
       userId: famClaims.userId,
-      familyGroupId: famClaims.familyGroupId,
-      role: famClaims.role,
-      memberId: famClaims.memberId,
-      name: famClaims.name,
+      familyGroupId: member.familyGroupId,
+      role: member.role,
+      memberId: member.id,
+      name: member.name,
+      memberStatus: member.status,
     };
   }
 
-  const userClaims = verifyToken(rawToken);
-  if (userClaims && userClaims.role === 'patient') {
-    return {
-      userId: userClaims.userId,
-      familyGroupId: userClaims.userId,
-      role: 'owner',
-      name: userClaims.name,
-    };
-  }
-
-  return {
-    userId: '',
-    familyGroupId: '',
-    role: 'family_member',
-    name: '',
-    invalidToken: true,
-  };
+  const user = await accountOf(rawToken);
+  if (user?.role !== 'patient') return null;
+  return { token: rawToken, userId: user.id, familyGroupId: user.id, role: 'owner', name: user.name };
 }
+
+/** Everyone still invited or connected with this phone number, newest first. */
+function findMembersByPhone(phoneHash: string): Promise<FamilyMember[]> {
+  return findRecords('familyMembers', { phoneLookup: phoneLookup(phoneHash), status: { $ne: 'revoked' } });
+}
+
+// ---------- SMS limits ----------
+// Kept in this server's memory, like the limits in middleware/limits.ts
+const HOUR_MS = 60 * 60_000;
+const smsTimes = new Map<string, number[]>();
+
+function allowSms(key: string, max: number, windowMs: number): boolean {
+  const now = Date.now();
+  for (const [k, times] of smsTimes) if (times[times.length - 1] < now - 24 * HOUR_MS) smsTimes.delete(k);
+  const recent = (smsTimes.get(key) || []).filter((t) => t >= now - windowMs);
+  if (recent.length >= max) return false;
+  smsTimes.set(key, [...recent, now]);
+  return true;
+}
+/** Five texts an hour to one number, invitations included. */
+const allowSmsToPhone = (phoneHash: string) => allowSms(`phone:${phoneHash}`, 5, HOUR_MS);
+/** Twenty invitations a day by one family owner. */
+const allowInvitation = (ownerId: string) => allowSms(`owner:${ownerId}`, 20, 24 * HOUR_MS);
 
 // ---------- Optional SMS Webhook (strictly from server env) ----------
 function isSmsConfigured(): boolean {
@@ -223,6 +236,21 @@ function canOwnerManageMember(member: FamilyMember): boolean {
   return member.status !== 'revoked' && member.status !== 'declined' && member.consent.shareScheduleWithOwner;
 }
 
+/** Caregivers see a member only once that person has joined and shares something with caregivers. */
+function sharesWithCaregivers(member: FamilyMember): boolean {
+  const { shareAdherenceReports, missedDoseAlertsToCaregivers } = member.consent;
+  return member.status === 'active' && (shareAdherenceReports || missedDoseAlertsToCaregivers);
+}
+
+const NO_CONSENT = { shareScheduleWithOwner: false, shareAdherenceReports: false, missedDoseAlertsToCaregivers: false };
+
+const auditRole = (actor: ResolvedActor) => (actor.role === 'owner' ? 'patient' : actor.role);
+
+function addConsentLog(store: Parameters<typeof addAuditLog>[0], { role, name, id, consent: c }: FamilyMember) {
+  const detail = `schedule=${c.shareScheduleWithOwner}, reports=${c.shareAdherenceReports}, missedAlerts=${c.missedDoseAlertsToCaregivers}`;
+  addAuditLog(store, role, name, 'FAMILY_CONSENT_UPDATED', id, detail, { actorId: id });
+}
+
 // ---------- Real-Time SSE Delivery Hub ----------
 interface SseClient {
   id: string;
@@ -231,6 +259,8 @@ interface SseClient {
 }
 
 const sseClients = new Map<string, SseClient>();
+/** Enough for every tab and device. Beyond it, the oldest stream makes room. */
+const MAX_STREAMS_PER_PERSON = 10;
 
 function broadcastFamilyEvent(
   familyGroupId: string,
@@ -258,23 +288,64 @@ function broadcastFamilyEvent(
 }
 
 // ---------- Automated Cross-Device Reminder & Missed-Dose Dispatcher ----------
-export function runFamilyReminderTick() {
-  const store = readStore();
-  let dirty = false;
+/** Sends due reminders and records missed doses for every family with an active medicine. */
+export async function runFamilyReminderTick(): Promise<void> {
+  const groupIds: string[] = await RECORDS.familyMedicines.model.collection.distinct('familyGroupId', DUE_MEDICINES);
+  for (let i = 0; i < groupIds.length; i += GROUPS_AT_ONCE) {
+    await Promise.all(
+      groupIds.slice(i, i + GROUPS_AT_ONCE).map((id) =>
+        runGroupTick(id).catch((err) => logger.error('family_reminder_failed', errorFields(err)))
+      )
+    );
+  }
+}
+
+async function runGroupTick(familyGroupId: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await sendDueReminders(familyGroupId);
+    } catch (err) {
+      // A dose was answered at the same moment: look again with fresh data
+      if (!(err instanceof ConflictError) || attempt === 3) throw err;
+    }
+  }
+}
+
+const GROUPS_AT_ONCE = 10;
+const DUE_MEDICINES = { enabled: true, paused: { $ne: true }, discontinued: { $ne: true } };
+
+async function sendDueReminders(familyGroupId: string): Promise<void> {
+  const recent = { familyGroupId, date: { $gte: daysAgo(1) } };
+  const [store, members] = await Promise.all([
+    load({
+      familyMedicines: { where: { familyGroupId, ...DUE_MEDICINES } },
+      familyDoseLogs: { where: recent },
+      familyDeliveries: { where: recent },
+    }),
+    findRecords('familyMembers', { familyGroupId, status: 'active' }),
+  ]);
+  if (store.familyMedicines.length === 0 || members.length === 0) return;
+  const devices = await findRecords('familyDevices', { memberId: { $in: members.map((m) => m.id) } });
+  // Sent only once the reminder is saved, so that a repeat after a conflict is not sent twice
+  const events: Array<Parameters<typeof broadcastFamilyEvent>> = [];
   const nowMs = Date.now();
 
   for (const med of store.familyMedicines) {
-    if (!med.enabled || med.paused || med.discontinued) continue;
-    const member = store.familyMembers.find((m) => m.id === med.memberId);
-    if (!member || member.status !== 'active') continue;
+    const member = members.find((m) => m.id === med.memberId);
+    if (!member) continue;
 
-    const { date, minutes } = todayInTz(member.timezone || 'Asia/Kolkata');
-    if (med.startDate && date < med.startDate) continue;
-    if (med.endDate && date > med.endDate) continue;
+    // A late-evening dose still counts after midnight, so yesterday's doses are looked at too
+    const today = todayInTz(member.timezone || 'Asia/Kolkata');
+    const yesterday = { date: dayBefore(today.date), minutes: today.minutes + 24 * 60 };
+    const doses = [today, yesterday].flatMap(({ date, minutes }) =>
+      med.reminderTimes.map((scheduledTime) => ({ date, scheduledTime, diff: minutes - hhmmToMinutes(scheduledTime) }))
+    );
 
-    for (const scheduledTime of med.reminderTimes) {
-      const schedMins = hhmmToMinutes(scheduledTime);
-      const diff = minutes - schedMins;
+    for (const { date, scheduledTime, diff } of doses) {
+      if (med.startDate && date < med.startDate) continue;
+      if (med.endDate && date > med.endDate) continue;
+      // Yesterday's dose of a medicine that was only added after it
+      if (date === yesterday.date && Date.parse(med.createdAt) > nowMs - diff * 60_000) continue;
 
       const existingLog = store.familyDoseLogs.find(
         (l) =>
@@ -293,14 +364,16 @@ export function runFamilyReminderTick() {
         existingLog?.status === 'snoozed' &&
         existingLog.snoozedUntil &&
         new Date(existingLog.snoozedUntil).getTime() <= nowMs;
+      // After a snooze the person again has the full time to answer, counted from its end
+      const waited = snoozeExpired ? (nowMs - Date.parse(existingLog.snoozedUntil!)) / 60_000 : diff;
 
       // 1. Send reminder to the member's own registered device(s)
-      if ((diff >= 0 && diff <= 15 && !existingLog) || snoozeExpired) {
+      if ((diff >= 0 && diff <= 15 && !existingLog) || (snoozeExpired && waited < 30)) {
         const dedupeKey = snoozeExpired
           ? `dose:${member.id}:${med.id}:${date}:${scheduledTime}:snooze:${existingLog?.snoozedUntil}`
           : `dose:${member.id}:${med.id}:${date}:${scheduledTime}`;
         if (!store.familyDeliveries.some((d) => d.dedupeKey === dedupeKey)) {
-          const onlineDevices = store.familyDevices.filter(
+          const onlineDevices = devices.filter(
             (d) => d.memberId === member.id && d.notificationsEnabled && isOnlineDevice(d.lastSeenAt)
           );
           const delivery: FamilyNotificationDelivery = {
@@ -323,9 +396,8 @@ export function runFamilyReminderTick() {
             deliveredAt: onlineDevices.length > 0 ? new Date().toISOString() : undefined,
           };
           store.familyDeliveries.unshift(delivery);
-          dirty = true;
 
-          broadcastFamilyEvent(
+          events.push([
             member.familyGroupId,
             'reminder',
             {
@@ -344,12 +416,12 @@ export function runFamilyReminderTick() {
             [member.id],
             false, // do NOT rely on or blast owner's phone for member's routine dose!
             false
-          );
+          ]);
         }
       }
 
       // 2. Mark missed after 30 minutes & send caregiver alert ONLY with consent
-      if (diff >= 30 && diff <= 240 && (!existingLog || existingLog.status === 'pending' || snoozeExpired)) {
+      if (waited >= 30 && waited <= 240 && (!existingLog || existingLog.status === 'pending' || snoozeExpired)) {
         if (!existingLog) {
           const missedLog: FamilyDoseLog = {
             id: makeId('flog'),
@@ -364,11 +436,9 @@ export function runFamilyReminderTick() {
             loggedAt: new Date().toISOString(),
           };
           store.familyDoseLogs.unshift(missedLog);
-          dirty = true;
         } else if (existingLog.status !== 'missed') {
           existingLog.status = 'missed';
           existingLog.loggedAt = new Date().toISOString();
-          dirty = true;
         }
 
         const missedKey = `missed:${member.id}:${med.id}:${date}:${scheduledTime}`;
@@ -393,18 +463,10 @@ export function runFamilyReminderTick() {
             deliveredAt: hasConsent ? new Date().toISOString() : undefined,
           };
           store.familyDeliveries.unshift(delivery);
-          dirty = true;
 
           if (hasConsent) {
-            const caregiverIds = store.familyMembers
-              .filter(
-                (m) =>
-                  m.familyGroupId === member.familyGroupId &&
-                  m.role === 'caregiver' &&
-                  m.status === 'active'
-              )
-              .map((m) => m.id);
-            broadcastFamilyEvent(
+            const caregiverIds = members.filter((m) => m.role === 'caregiver').map((m) => m.id);
+            events.push([
               member.familyGroupId,
               'missed_alert',
               {
@@ -421,99 +483,174 @@ export function runFamilyReminderTick() {
               caregiverIds,
               true, // consented owner receives alert
               true
-            );
+            ]);
           }
         }
       }
     }
   }
 
-  if (dirty) {
-    if (store.familyDeliveries.length > 500) {
-      store.familyDeliveries = store.familyDeliveries.slice(0, 500);
+  await store.save();
+  for (const event of events) broadcastFamilyEvent(...event);
+}
+
+function closeStreams(matches: (actor: ResolvedActor) => boolean) {
+  for (const client of sseClients.values()) {
+    if (matches(client.actor)) {
+      sseClients.delete(client.id);
+      client.res.end();
     }
-    writeStore(store);
   }
+}
+const closeMemberStreams = (memberId: string) => closeStreams((actor) => actor.memberId === memberId);
+/** For signing out. */
+export const closeStreamsOfSession = (token: string) => closeStreams((actor) => actor.token === token);
+
+/** Shows that this person's device is connected. */
+async function refreshLastSeen({ memberId }: ResolvedActor): Promise<void> {
+  if (!memberId) return;
+  const store = await load({ familyDevices: { where: { memberId } } });
+  const [device] = store.familyDevices;
+  if (!device) return;
+  device.lastSeenAt = new Date().toISOString();
+  await store.save();
 }
 
 let dispatcherStarted = false;
 export function startFamilyDispatcher() {
   if (dispatcherStarted) return;
   dispatcherStarted = true;
-  setInterval(() => {
+  let running = false;
+  setInterval(async () => {
+    if (running) return;
+    running = true;
     try {
-      runFamilyReminderTick();
+      await runFamilyReminderTick();
     } catch (err) {
-      console.error('[Svayu Family Dispatcher Error]', err);
+      logger.error('family_dispatcher_failed', errorFields(err));
+    } finally {
+      running = false;
     }
-  }, 30_000);
+  }, 30_000).unref();
+}
+
+/** Ends every live stream, so that the server can shut down. The app reconnects by itself. */
+export function closeAllFamilyStreams() {
+  for (const client of sseClients.values()) client.res.end();
+  sseClients.clear();
 }
 
 // ---------- Express Router ----------
 export function createFamilyRouter() {
   const router = express.Router();
 
+  // Everything except the two OTP sign-in steps needs a session. Members who have not
+  // accepted (or have declined) can only answer the invitation or remove themselves.
+  router.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/otp\/(send|verify)\/?$/i.test(req.path)) return next();
+    return route(async () => {
+      const actor = await resolveFamilyActor(req);
+      if (!actor) return res.status(401).json({ error: 'Please sign in to view family care.' });
+      if (
+        actor.memberId &&
+        actor.memberStatus !== 'active' &&
+        !/^\/(members\/[^/]+\/(respond|revoke)|logout)\/?$/i.test(req.path)
+      ) {
+        return res.status(403).json({ error: 'Accept the family invitation first.' });
+      }
+      req.familyActor = actor;
+      next();
+    })(req, res, next);
+  });
+
+  router.post('/logout', route(async (req, res) => {
+    const { token } = actorOf(req);
+    await endSession(token, Date.now() + FAMILY_SESSION_MS);
+    closeStreamsOfSession(token);
+    res.json({ ok: true });
+  }));
+
+  router.post('/stream-ticket', route(async (req, res) => {
+    res.json({ ticket: createStreamTicket(actorOf(req).token) });
+  }));
+
   // Real-time SSE stream for cross-device notification delivery
-  router.get('/stream', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.get('/stream', route(async (req, res) => {
+    const actor = actorOf(req);
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
+    // A Map keeps its order, so the first of this person's streams is the oldest
+    const mine = [...sseClients.values()].filter((client) => client.actor.userId === actor.userId);
+    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_STREAMS_PER_PERSON + 1))) {
+      sseClients.delete(old.id);
+      old.res.end();
+    }
     const clientId = makeId('sse');
     sseClients.set(clientId, { id: clientId, res, actor });
     res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, role: actor.role, memberId: actor.memberId })}\n\n`);
 
-    // Refresh device heartbeat if member is connected
-    if (actor.memberId) {
-      const store = readStore();
-      const device = store.familyDevices.find((d) => d.memberId === actor.memberId);
-      if (device) {
-        device.lastSeenAt = new Date().toISOString();
-        writeStore(store);
-      }
-    }
-
-    const ping = setInterval(() => {
+    let pings = 0;
+    const ping = setInterval(async () => {
       try {
+        const current = await actorOfToken(actor.token);
+        if (!current || (current.memberId && current.memberStatus !== 'active')) {
+          res.end();
+          return;
+        }
         res.write(': ping\n\n');
+        pings += 1;
+        // Every 100 seconds, well inside the 5 minutes after which a device counts as offline
+        if (pings % 4 === 0) await refreshLastSeen(actor).catch(() => {});
       } catch {
         clearInterval(ping);
         sseClients.delete(clientId);
       }
     }, 25_000);
 
-    req.on('close', () => {
+    // Before anything is awaited, so that someone who leaves at once is not kept as connected
+    res.on('close', () => {
       clearInterval(ping);
       sseClients.delete(clientId);
     });
-  });
+
+    // Two tabs opening together can clash here, which must not end the stream
+    await refreshLastSeen(actor).catch(() => {});
+  }));
 
   // Main family overview payload (strictly RBAC & consent filtered)
-  router.get('/overview', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.get('/overview', route(async (req, res) => {
+    const actor = actorOf(req);
 
-    // Run a non-blocking tick so statuses stay accurate immediately
-    runFamilyReminderTick();
+    // Bring this family's reminders and missed doses up to date first
+    await runGroupTick(actor.familyGroupId);
 
-    const store = readStore();
-    const { date: today, minutes: nowMins } = todayInTz('Asia/Kolkata');
-
+    const { familyGroupId } = actor;
+    const familyMembers = await findRecords('familyMembers', { familyGroupId });
+    const [familyDevices, familyMedicines, familyDoseLogs, familyDeliveries] = await Promise.all([
+      findRecords('familyDevices', { memberId: { $in: familyMembers.map((m) => m.id) } }),
+      findRecords('familyMedicines', { familyGroupId }),
+      findRecords('familyDoseLogs', { familyGroupId }, 1000),
+      findRecords('familyDeliveries', { familyGroupId }, 500),
+    ]);
+    const store = { familyMembers, familyDevices, familyMedicines, familyDoseLogs, familyDeliveries };
     const groupMembers = store.familyMembers.filter((m) => m.familyGroupId === actor.familyGroupId);
+    // Each person's day follows their own time zone
+    const dayOf = (memberId?: string) => todayInTz(groupMembers.find((m) => m.id === memberId)?.timezone);
+    const { date: today } = dayOf(actor.memberId);
 
     // Filter visible members based on role
-    const visibleMembers =
-      actor.role === 'family_member'
-        ? groupMembers.filter((m) => m.id === actor.memberId)
-        : groupMembers;
+    const visibleMembers = groupMembers.filter(
+      (m) => actor.role === 'owner' || m.id === actor.memberId || (actor.role === 'caregiver' && sharesWithCaregivers(m))
+    );
 
     const membersPublic = visibleMembers.map((m) => {
+      const own = actor.role === 'owner' || m.id === actor.memberId;
       const devices = store.familyDevices
-        .filter((d) => d.memberId === m.id)
+        .filter((d) => own && d.memberId === m.id)
         .map((d) => ({
           id: d.id,
           label: d.label,
@@ -526,7 +663,7 @@ export function createFamilyRouter() {
         id: m.id,
         name: m.name,
         relationship: m.relationship,
-        phoneMasked: m.phoneMasked,
+        phoneMasked: own ? m.phoneMasked : '',
         role: m.role,
         status: m.status,
         // Show invite code only to Owner for pending invites, never expose to revoked/others
@@ -552,7 +689,7 @@ export function createFamilyRouter() {
           if (actor.role === 'family_member') return m.id === actor.memberId;
           if (m.status === 'revoked' || m.status === 'declined') return false;
           if (actor.role === 'owner') return m.consent.shareScheduleWithOwner || m.consent.shareAdherenceReports;
-          if (actor.role === 'caregiver') return m.consent.shareAdherenceReports;
+          if (actor.role === 'caregiver') return m.status === 'active' && m.consent.shareAdherenceReports;
           return false;
         })
         .map((m) => m.id)
@@ -586,7 +723,7 @@ export function createFamilyRouter() {
         .filter((m) =>
           actor.role === 'family_member'
             ? m.id === actor.memberId
-            : m.status !== 'revoked' && m.status !== 'declined' && m.consent.shareAdherenceReports
+            : readableMemberIds.has(m.id) && m.consent.shareAdherenceReports
         )
         .map((m) => m.id)
     );
@@ -613,6 +750,7 @@ export function createFamilyRouter() {
     // Build today's schedule across readable active/invited members
     const todaySchedule: Array<{
       key: string;
+      date: string;
       memberId: string;
       memberName: string;
       relationship: string;
@@ -631,8 +769,9 @@ export function createFamilyRouter() {
 
     for (const med of visibleMedicines) {
       if (!med.enabled || med.paused || med.discontinued) continue;
-      if (med.startDate && today < med.startDate) continue;
-      if (med.endDate && today > med.endDate) continue;
+      const { date, minutes: nowMins } = dayOf(med.memberId);
+      if (med.startDate && date < med.startDate) continue;
+      if (med.endDate && date > med.endDate) continue;
       const member = visibleMembers.find((m) => m.id === med.memberId);
       if (!member) continue;
       for (const hhmm of med.reminderTimes) {
@@ -640,15 +779,17 @@ export function createFamilyRouter() {
           (l) =>
             l.memberId === med.memberId &&
             l.medicineId === med.id &&
-            l.date === today &&
+            l.date === date &&
             l.scheduledTime === hhmm
         );
         let status: FamilyDoseStatus = log?.status || 'pending';
-        if (!log && nowMins - hhmmToMinutes(hhmm) > 30) {
+        // Without consent to see answers, a dose must not be reported as missed
+        if (!log && adherenceReadableIds.has(med.memberId) && nowMins - hhmmToMinutes(hhmm) > 30) {
           status = 'missed';
         }
         todaySchedule.push({
-          key: `${med.memberId}:${med.id}:${today}:${hhmm}`,
+          key: `${med.memberId}:${med.id}:${date}:${hhmm}`,
+          date,
           memberId: med.memberId,
           memberName: member.name,
           relationship: member.relationship,
@@ -683,7 +824,13 @@ export function createFamilyRouter() {
         if (actor.role === 'family_member') return d.memberId === actor.memberId;
         if (actor.role === 'caregiver') {
           const member = groupMembers.find((m) => m.id === d.memberId);
-          return Boolean(member?.consent.missedDoseAlertsToCaregivers && d.kind === 'caregiver_missed_alert');
+          return Boolean(member?.status === 'active' && member.consent.missedDoseAlertsToCaregivers && d.kind === 'caregiver_missed_alert');
+        }
+        // Owner: medicine names and missed doses are shown only while the member shares them
+        if (d.kind === 'invitation') return true;
+        if (!readableMemberIds.has(d.memberId)) return false;
+        if (d.kind === 'caregiver_missed_alert') {
+          return Boolean(groupMembers.find((m) => m.id === d.memberId)?.consent.missedDoseAlertsToCaregivers);
         }
         return true;
       })
@@ -709,9 +856,9 @@ export function createFamilyRouter() {
     const alerts = visibleDeliveries
       .filter((d) => {
         if (actor.role === 'family_member') {
-          return d.kind === 'dose_reminder' && d.date === today && (d.status === 'delivered' || d.status === 'queued');
+          return d.kind === 'dose_reminder' && d.date === dayOf(d.memberId).date && (d.status === 'delivered' || d.status === 'queued');
         }
-        return d.kind === 'caregiver_missed_alert' && d.date === today && d.status === 'delivered';
+        return d.kind === 'caregiver_missed_alert' && d.date === dayOf(d.memberId).date && d.status === 'delivered';
       })
       .slice(0, 10)
       .map((d) => ({
@@ -745,7 +892,7 @@ export function createFamilyRouter() {
       alerts,
       summary: { taken, pending, missed, skipped, snoozed, total, adherencePercent },
     });
-  });
+  }));
 
   // 1. Add Family Member & Generate OTP Invitation
   const inviteSchema = z.object({
@@ -754,12 +901,11 @@ export function createFamilyRouter() {
     phone: z.string().min(8).max(20),
     role: z.enum(['family_member', 'caregiver']).default('family_member'),
     language: z.enum(['en', 'gu', 'hi']).default('en'),
-    timezone: z.string().min(3).max(60).default('Asia/Kolkata'),
+    timezone: timezone.default('Asia/Kolkata'),
   });
 
-  router.post('/members/invite', async (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/members/invite', route(async (req, res) => {
+    const actor = actorOf(req);
     if (actor.role !== 'owner') {
       return res.status(403).json({ error: 'Only the family owner can invite new members.' });
     }
@@ -769,7 +915,11 @@ export function createFamilyRouter() {
       return res.status(400).json({ error: 'Enter a valid name, relationship, and mobile number.' });
     }
 
-    const store = readStore();
+    const store = await load({ familyMembers: { where: { familyGroupId: actor.familyGroupId } } }, [
+      'familyOtpChallenges',
+      'familyDeliveries',
+      'auditLogs',
+    ]);
     const phoneE164 = normalizePhone(parsed.data.phone);
     if (phoneE164.replace(/\D/g, '').length < 10) {
       return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
@@ -782,6 +932,9 @@ export function createFamilyRouter() {
       )
     ) {
       return res.status(409).json({ error: 'This mobile number is already connected or invited in your family.' });
+    }
+    if (!allowSmsToPhone(pHash) || !allowInvitation(actor.userId)) {
+      return res.status(429).json({ error: 'Too many invitations sent. Please try again later.' });
     }
 
     const now = new Date().toISOString();
@@ -812,7 +965,7 @@ export function createFamilyRouter() {
 
     // Cryptographically random 6-digit OTP hashed with scrypt + salt
     const otpPlain = String(crypto.randomInt(100000, 1000000));
-    const { hash: codeHash, salt: codeSalt } = hashPassword(otpPlain);
+    const { hash: codeHash, salt: codeSalt } = await hashPassword(otpPlain);
     const challenge: FamilyOtpChallenge = {
       id: makeId('fotp'),
       memberId,
@@ -829,13 +982,7 @@ export function createFamilyRouter() {
     store.familyMembers.unshift(member);
     store.familyOtpChallenges.unshift(challenge);
 
-    const smsResult = await sendSmsWebhook(
-      phoneE164,
-      `Svayu Family Care Invite: Code ${inviteCode}, OTP ${otpPlain} (valid 10 mins). Accept only if you know the sender.`
-    );
-    const smsSent = smsResult.sent;
-
-    store.familyDeliveries.unshift({
+    const delivery: FamilyNotificationDelivery = {
       id: makeId('fdel'),
       dedupeKey: `invite:${memberId}:${now}`,
       familyGroupId: actor.familyGroupId,
@@ -848,11 +995,11 @@ export function createFamilyRouter() {
       scheduledTime: new Date().toTimeString().slice(0, 5),
       date: now.slice(0, 10),
       kind: 'invitation',
-      channel: smsSent ? 'sms_webhook' : 'local_notification',
-      status: smsSent ? 'delivered' : 'queued',
+      channel: 'local_notification',
+      status: 'queued',
       createdAt: now,
-      deliveredAt: smsSent ? now : undefined,
-    });
+    };
+    store.familyDeliveries.unshift(delivery);
 
     addAuditLog(
       store,
@@ -860,9 +1007,20 @@ export function createFamilyRouter() {
       actor.name,
       'FAMILY_INVITE',
       memberId,
-      `Invited ${member.name} (${member.role}) · smsSent=${smsSent}`
+      `Invited ${member.name} (${member.role})`
     );
-    writeStore(store);
+    await store.save();
+
+    // Sent only after the invitation is saved, so that a saved code always matches the one received
+    const smsResult = await deliverOtp(
+      phoneE164,
+      `Svayu Family Care Invite: Code ${inviteCode}, OTP ${otpPlain} (valid 10 mins). Accept only if you know the sender.`
+    );
+    const smsSent = smsResult.sent;
+    if (smsSent) {
+      Object.assign(delivery, { channel: 'sms_webhook', status: 'delivered', deliveredAt: new Date().toISOString() });
+      await store.save().catch((err) => logger.error('invite_status_not_saved', errorFields(err)));
+    }
 
     res.status(201).json({
       member: {
@@ -876,33 +1034,36 @@ export function createFamilyRouter() {
       },
       smsSent,
       smsError: smsResult.sent ? undefined : smsResult.error,
-      // When SMS gateway is not configured in preview, return OTP clearly flagged for manual testing
-      previewOtp: smsSent ? undefined : otpPlain,
       expiresInMinutes: 10,
     });
-  });
+  }));
 
   // Resend OTP for an existing invited/active member (for login on their own phone)
-  router.post('/otp/send', async (req, res) => {
+  router.post('/otp/send', otpLimit, route(async (req, res) => {
     const schema = z.object({ phone: z.string().min(8).max(20) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Enter a valid mobile number.' });
 
-    const store = readStore();
+    if (!isSmsConfigured() && !otpConsoleLogEnabled()) {
+      return res.status(503).json({ error: 'SMS is not set up on the server, so codes cannot be sent.' });
+    }
+
     const phoneE164 = normalizePhone(parsed.data.phone);
     const pHash = hashPhone(phoneE164);
-    const member = store.familyMembers.find((m) => m.phoneHash === pHash && m.status !== 'revoked');
-    if (!member) {
-      return res.status(404).json({ error: 'No active or pending invitation found for this mobile number.' });
+    if (!allowSmsToPhone(pHash)) {
+      return res.status(429).json({ error: 'Too many codes requested for this number. Try again in an hour.' });
     }
+    // Same answer whether or not the number was invited, so this route reveals nothing about members
+    const accepted = { ok: true, message: 'If this number has been invited, a code is on its way by SMS.' };
+    const [member] = await findMembersByPhone(pHash);
+    if (!member) return res.json(accepted);
+    const store = await load({ familyOtpChallenges: { where: { memberId: member.id, used: false } } });
 
     // Invalidate older unused OTPs for this member
-    for (const c of store.familyOtpChallenges) {
-      if (c.memberId === member.id && !c.used) c.used = true;
-    }
+    for (const c of store.familyOtpChallenges) c.used = true;
 
     const otpPlain = String(crypto.randomInt(100000, 1000000));
-    const { hash: codeHash, salt: codeSalt } = hashPassword(otpPlain);
+    const { hash: codeHash, salt: codeSalt } = await hashPassword(otpPlain);
     store.familyOtpChallenges.unshift({
       id: makeId('fotp'),
       memberId: member.id,
@@ -916,24 +1077,18 @@ export function createFamilyRouter() {
       createdAt: new Date().toISOString(),
     });
 
-    const smsResult = await sendSmsWebhook(
+    await store.save();
+    res.json(accepted);
+
+    const smsResult = await deliverOtp(
       phoneE164,
       `Svayu OTP: ${otpPlain}. Valid for 10 minutes. Do not share with anyone.`
     );
-    writeStore(store);
-
-    res.json({
-      ok: true,
-      memberName: member.name,
-      role: member.role,
-      smsSent: smsResult.sent,
-      smsError: smsResult.sent ? undefined : smsResult.error,
-      previewOtp: smsResult.sent ? undefined : otpPlain,
-    });
-  });
+    if (!smsResult.sent) logger.error('otp_sms_failed');
+  }));
 
   // Verify OTP, issue individual family session token (never Owner token!)
-  router.post('/otp/verify', (req, res) => {
+  router.post('/otp/verify', otpLimit, route(async (req, res) => {
     const schema = z.object({
       phone: z.string().min(8).max(20),
       otp: z.string().length(6).regex(/^\d{6}$/),
@@ -951,41 +1106,63 @@ export function createFamilyRouter() {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Enter your mobile number and 6-digit OTP.' });
 
-    const store = readStore();
-    const phoneE164 = normalizePhone(parsed.data.phone);
-    const pHash = hashPhone(phoneE164);
-
-    const member = store.familyMembers.find((m) => m.phoneHash === pHash && m.status !== 'revoked');
-    if (!member) {
-      return res.status(404).json({ error: 'No matching family invitation found for this mobile number.' });
+    // One phone can be invited by several families, so the code decides which membership it opens
+    const open = await findMembersByPhone(hashPhone(normalizePhone(parsed.data.phone)));
+    const tries = await load({
+      familyOtpChallenges: { where: { memberId: { $in: open.map((m) => m.id) }, used: false } },
+    });
+    const matching = await Promise.all(
+      tries.familyOtpChallenges.map(
+        async (c) =>
+          Date.parse(c.expiresAt) > Date.now() &&
+          c.attempts < c.maxAttempts &&
+          (await verifyPassword(parsed.data.otp, c.codeHash, c.codeSalt)) &&
+          c.memberId
+      )
+    );
+    const memberId = matching.find(Boolean) || '';
+    if (!memberId && tries.familyOtpChallenges.length > 0) {
+      // A wrong code counts against every open invitation, so none of them can be guessed without limit
+      for (const c of tries.familyOtpChallenges) {
+        c.attempts += 1;
+        if (c.attempts >= c.maxAttempts || Date.parse(c.expiresAt) < Date.now()) c.used = true;
+      }
+      await tries.save();
+      return res.status(401).json({ error: 'Incorrect or expired code. Check it, or request a new one.' });
     }
-
-    const challenge = store.familyOtpChallenges.find((c) => c.memberId === member.id && !c.used);
-    if (!challenge) {
-      return res.status(400).json({ error: 'No active OTP found. Please request a new OTP.' });
+    const store = await load(
+      {
+        familyMembers: { where: { _id: memberId } },
+        familyOtpChallenges: { where: { memberId, used: false } },
+        familyDevices: { where: { memberId } },
+      },
+      ['auditLogs']
+    );
+    const [member] = store.familyMembers;
+    const [challenge] = store.familyOtpChallenges;
+    // One message for every failure, so this route does not reveal which numbers are members
+    const refuse = () =>
+      res.status(401).json({ error: 'Incorrect or expired code. Check it, or request a new one.' });
+    if (!member || !challenge) {
+      await hashPassword(parsed.data.otp); // Takes as long as checking a real code
+      return refuse();
     }
-    if (new Date(challenge.expiresAt).getTime() < Date.now()) {
+    if (new Date(challenge.expiresAt).getTime() < Date.now() || challenge.attempts >= challenge.maxAttempts) {
       challenge.used = true;
-      writeStore(store);
-      return res.status(400).json({ error: 'OTP has expired. Please request a new one.' });
-    }
-    if (challenge.attempts >= challenge.maxAttempts) {
-      challenge.used = true;
-      writeStore(store);
-      return res.status(429).json({ error: 'Too many invalid attempts. Please request a new OTP.' });
+      await store.save();
+      return refuse();
     }
 
     challenge.attempts += 1;
-    const valid = verifyPassword(parsed.data.otp, challenge.codeHash, challenge.codeSalt);
-    if (!valid) {
-      writeStore(store);
-      return res.status(401).json({
-        error: `Incorrect OTP. ${challenge.maxAttempts - challenge.attempts} attempts remaining.`,
-      });
+    if (!(await verifyPassword(parsed.data.otp, challenge.codeHash, challenge.codeSalt))) {
+      await store.save();
+      return refuse();
     }
 
     challenge.used = true;
     const now = new Date().toISOString();
+    // Only an answer to the invitation sets the sharing switches. Signing in again leaves them alone.
+    const answering = member.status === 'invited' || member.status === 'otp_verified';
     const linkedUserId = member.linkedUserId || `fusr-${member.id}`;
     member.linkedUserId = linkedUserId;
 
@@ -996,12 +1173,7 @@ export function createFamilyRouter() {
       member.status = 'otp_verified';
     }
 
-    if (parsed.data.consent) {
-      member.consent = {
-        ...parsed.data.consent,
-        updatedAt: now,
-      };
-    }
+    if (answering && member.status === 'active') member.consent = { ...(parsed.data.consent ?? NO_CONSENT), updatedAt: now };
 
     // Register this phone automatically
     const deviceLabel = parsed.data.deviceLabel || `${member.name}'s Phone`;
@@ -1025,15 +1197,17 @@ export function createFamilyRouter() {
       });
     }
 
-    addAuditLog(store, 'patient', member.name, 'FAMILY_OTP_VERIFIED', member.id, `Verified OTP (${member.status})`);
-    writeStore(store);
+    addAuditLog(store, member.role, member.name, 'FAMILY_OTP_VERIFIED', member.id, `Verified OTP (${member.status})`, {
+      actorId: member.id,
+    });
+    if (answering) addConsentLog(store, member);
+    await store.save();
 
     const token = signFamilyToken({
       userId: linkedUserId,
       familyGroupId: member.familyGroupId,
       role: member.role,
       memberId: member.id,
-      name: member.name,
     });
 
     res.json({
@@ -1052,12 +1226,11 @@ export function createFamilyRouter() {
         consent: member.consent,
       },
     });
-  });
+  }));
 
   // Accept or decline invitation
-  router.post('/members/:id/respond', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/members/:id/respond', route(async (req, res) => {
+    const actor = actorOf(req);
     const schema = z.object({
       decision: z.enum(['accept', 'decline']),
       consent: z
@@ -1071,7 +1244,7 @@ export function createFamilyRouter() {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid decision.' });
 
-    const store = readStore();
+    const store = await load({ familyMembers: { where: { _id: req.params.id, familyGroupId: actor.familyGroupId } } }, ['auditLogs']);
     const member = store.familyMembers.find((m) => m.id === req.params.id && m.familyGroupId === actor.familyGroupId);
     if (!member) return res.status(404).json({ error: 'Family member not found.' });
     if (actor.role !== 'family_member' && actor.role !== 'caregiver') {
@@ -1084,17 +1257,23 @@ export function createFamilyRouter() {
     const now = new Date().toISOString();
     member.status = parsed.data.decision === 'accept' ? 'active' : 'declined';
     if (parsed.data.decision === 'accept') member.acceptedAt = now;
-    if (parsed.data.consent) member.consent = { ...parsed.data.consent, updatedAt: now };
+    const agreed = parsed.data.decision === 'accept' ? parsed.data.consent : undefined;
+    if (agreed || actor.memberStatus !== 'active' || parsed.data.decision === 'decline') {
+      member.consent = { ...(agreed ?? NO_CONSENT), updatedAt: now };
+    }
 
-    addAuditLog(store, 'patient', member.name, 'FAMILY_INVITE_RESPONSE', member.id, parsed.data.decision);
-    writeStore(store);
+    addAuditLog(store, member.role, member.name, 'FAMILY_INVITE_RESPONSE', member.id, parsed.data.decision, {
+      actorId: member.id,
+    });
+    addConsentLog(store, member);
+    await store.save();
+    if (parsed.data.decision === 'decline') closeMemberStreams(member.id);
     res.json({ ok: true, status: member.status, consent: member.consent });
-  });
+  }));
 
   // Update Consent Settings (Family Member controls their own consent)
-  router.put('/members/:id/consent', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.put('/members/:id/consent', route(async (req, res) => {
+    const actor = actorOf(req);
     const schema = z.object({
       shareScheduleWithOwner: z.boolean(),
       shareAdherenceReports: z.boolean(),
@@ -1103,15 +1282,13 @@ export function createFamilyRouter() {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid consent settings.' });
 
-    const store = readStore();
+    const store = await load({ familyMembers: { where: { _id: req.params.id, familyGroupId: actor.familyGroupId } } }, ['auditLogs']);
     const member = store.familyMembers.find((m) => m.id === req.params.id && m.familyGroupId === actor.familyGroupId);
     if (!member) return res.status(404).json({ error: 'Family member not found.' });
 
-    if (actor.role === 'caregiver') {
-      return res.status(403).json({ error: 'Caregivers cannot modify consent settings.' });
-    }
-    if (actor.role === 'family_member' && actor.memberId !== member.id) {
-      return res.status(403).json({ error: 'You can only edit your own consent settings.' });
+    // Consent belongs to the member: the owner must not be able to switch sharing back on
+    if (actor.memberId !== member.id) {
+      return res.status(403).json({ error: 'Only the family member can change their own consent settings.' });
     }
 
     const nextConsent: FamilyConsent = {
@@ -1119,27 +1296,19 @@ export function createFamilyRouter() {
       updatedAt: new Date().toISOString(),
     };
     member.consent = nextConsent;
-    addAuditLog(
-      store,
-      'patient',
-      actor.name,
-      'FAMILY_CONSENT_UPDATED',
-      member.id,
-      `schedule=${nextConsent.shareScheduleWithOwner}, reports=${nextConsent.shareAdherenceReports}, missedAlerts=${nextConsent.missedDoseAlertsToCaregivers}`
-    );
-    writeStore(store);
+    addConsentLog(store, member);
+    await store.save();
     res.json({ ok: true, consent: nextConsent });
-  });
+  }));
 
   // Revoke Access Anytime (Owner OR the Family Member themselves)
-  router.post('/members/:id/revoke', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/members/:id/revoke', route(async (req, res) => {
+    const actor = actorOf(req);
 
-    const store = readStore();
+    const store = await load({ familyMembers: { where: { _id: req.params.id, familyGroupId: actor.familyGroupId } } }, ['auditLogs']);
     const member = store.familyMembers.find((m) => m.id === req.params.id && m.familyGroupId === actor.familyGroupId);
     if (!member) return res.status(404).json({ error: 'Family member not found.' });
-    if (actor.role === 'caregiver' || (actor.role === 'family_member' && actor.memberId !== member.id)) {
+    if (actor.role !== 'owner' && actor.memberId !== member.id) {
       return res.status(403).json({ error: 'Not permitted to revoke this member.' });
     }
 
@@ -1152,15 +1321,15 @@ export function createFamilyRouter() {
       missedDoseAlertsToCaregivers: false,
       updatedAt: now,
     };
-    addAuditLog(store, 'patient', actor.name, 'FAMILY_ACCESS_REVOKED', member.id, 'Access & sharing revoked immediately');
-    writeStore(store);
+    addAuditLog(store, auditRole(actor), actor.name, 'FAMILY_ACCESS_REVOKED', member.id, 'Access & sharing revoked immediately');
+    await store.save();
+    closeMemberStreams(member.id);
     res.json({ ok: true, status: 'revoked' });
-  });
+  }));
 
   // Register individual device (for notifications on member's own phone)
-  router.post('/devices/register', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/devices/register', route(async (req, res) => {
+    const actor = actorOf(req);
     const schema = z.object({
       memberId: z.string().optional(),
       label: z.string().min(2).max(80),
@@ -1170,9 +1339,12 @@ export function createFamilyRouter() {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Provide a valid device label.' });
 
-    const store = readStore();
     const targetMemberId = actor.memberId || parsed.data.memberId;
     if (!targetMemberId) return res.status(400).json({ error: 'Select a family member to register this device.' });
+    const store = await load({
+      familyMembers: { where: { _id: targetMemberId, familyGroupId: actor.familyGroupId } },
+      familyDevices: { where: { memberId: targetMemberId } },
+    });
     const member = store.familyMembers.find((m) => m.id === targetMemberId && m.familyGroupId === actor.familyGroupId);
     if (!member) return res.status(404).json({ error: 'Member not found.' });
     if (actor.role !== 'owner' && actor.memberId !== member.id) {
@@ -1199,9 +1371,9 @@ export function createFamilyRouter() {
       };
       store.familyDevices.push(device);
     }
-    writeStore(store);
+    await store.save();
     res.json({ ok: true, device });
-  });
+  }));
 
   // 2. Individual Medicine Management (AI can NEVER modify prescribed doses)
   const medSchema = z.object({
@@ -1213,24 +1385,26 @@ export function createFamilyRouter() {
       .default('tablet'),
     prescribedDose: z.string().min(1).max(80),
     frequencyPreset: z.enum(['once', 'twice', 'thrice', 'four', 'custom']).default('twice'),
-    reminderTimes: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).max(8),
+    reminderTimes: z.array(timeOfDay).min(1).max(8),
     foodTiming: z.enum(['before_food', 'after_food', 'with_food']).default('after_food'),
-    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    endDate: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal('')]).default(''),
+    startDate: day,
+    endDate: dayOrEmpty.default(''),
     prescribingDoctor: z.string().max(100).default(''),
     instructions: z.string().max(300).default(''),
   });
 
-  router.post('/medicines', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/medicines', route(async (req, res) => {
+    const actor = actorOf(req);
     if (actor.role === 'caregiver') {
       return res.status(403).json({ error: 'Caregivers have view-only access and cannot add medicines.' });
     }
     const parsed = medSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Check medicine name, dosage, dates, and HH:mm times.' });
 
-    const store = readStore();
+    const store = await load(
+      { familyMembers: { where: { _id: parsed.data.memberId, familyGroupId: actor.familyGroupId } } },
+      ['familyMedicines', 'auditLogs']
+    );
     const member = store.familyMembers.find(
       (m) => m.id === parsed.data.memberId && m.familyGroupId === actor.familyGroupId
     );
@@ -1267,19 +1441,24 @@ export function createFamilyRouter() {
     };
 
     store.familyMedicines.unshift(med);
-    addAuditLog(store, 'patient', actor.name, 'FAMILY_MED_ADDED', med.id, `${med.name} for ${member.name}`);
-    writeStore(store);
+    addAuditLog(store, auditRole(actor), actor.name, 'FAMILY_MED_ADDED', med.id, 'Added a medicine');
+    await store.save();
     res.status(201).json({ id: med.id, medicine: { ...med, instructions: parsed.data.instructions.trim() } });
-  });
+  }));
 
-  router.put('/medicines/:id', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.put('/medicines/:id', route(async (req, res) => {
+    const actor = actorOf(req);
     if (actor.role === 'caregiver') {
       return res.status(403).json({ error: 'Caregivers cannot modify prescribed medicines.' });
     }
 
-    const store = readStore();
+    const store = await load(
+      {
+        familyMedicines: { where: { _id: req.params.id, familyGroupId: actor.familyGroupId } },
+        familyMembers: { where: { familyGroupId: actor.familyGroupId } },
+      },
+      ['auditLogs']
+    );
     const med = store.familyMedicines.find((m) => m.id === req.params.id && m.familyGroupId === actor.familyGroupId);
     if (!med) return res.status(404).json({ error: 'Medicine not found.' });
     const member = store.familyMembers.find((m) => m.id === med.memberId);
@@ -1322,15 +1501,14 @@ export function createFamilyRouter() {
     }
     med.updatedAt = new Date().toISOString();
 
-    addAuditLog(store, 'patient', actor.name, 'FAMILY_MED_UPDATED', med.id, `Updated ${med.name}`);
-    writeStore(store);
+    addAuditLog(store, auditRole(actor), actor.name, 'FAMILY_MED_UPDATED', med.id, 'Changed a medicine');
+    await store.save();
     res.json({ ok: true, id: med.id });
-  });
+  }));
 
   // 3. Dose Acknowledgement (Taken / Snooze / Skip)
-  router.post('/doses/ack', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/doses/ack', route(async (req, res) => {
+    const actor = actorOf(req);
     if (actor.role === 'caregiver') {
       return res.status(403).json({ error: 'Caregivers cannot acknowledge doses on behalf of a member.' });
     }
@@ -1338,22 +1516,33 @@ export function createFamilyRouter() {
     const schema = z.object({
       memberId: z.string().min(2),
       medicineId: z.string().min(2),
-      scheduledTime: z.string().regex(/^\d{2}:\d{2}$/),
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      scheduledTime: timeOfDay,
+      date: day,
       status: z.enum(['taken', 'snoozed', 'skipped', 'missed']),
       snoozeMinutes: z.number().int().min(5).max(15).optional(),
       note: z.string().max(200).optional(),
+      answeredAt: pastMoment.optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid dose acknowledgement.' });
 
-    const store = readStore();
+    const { memberId, medicineId, date, scheduledTime } = parsed.data;
+    const thisDose = { memberId, medicineId, date, scheduledTime };
+    const store = await load({
+      familyMembers: { where: { _id: parsed.data.memberId, familyGroupId: actor.familyGroupId } },
+      familyMedicines: { where: { _id: parsed.data.medicineId, memberId: parsed.data.memberId } },
+      familyDoseLogs: { where: thisDose },
+      familyDeliveries: { where: thisDose },
+    });
     const member = store.familyMembers.find(
       (m) => m.id === parsed.data.memberId && m.familyGroupId === actor.familyGroupId
     );
     if (!member) return res.status(404).json({ error: 'Family member not found.' });
     if (actor.role === 'family_member' && actor.memberId !== member.id) {
       return res.status(403).json({ error: 'You can only acknowledge your own doses.' });
+    }
+    if (actor.role === 'owner' && !canOwnerManageMember(member)) {
+      return res.status(403).json({ error: 'This family member has not consented to schedule sharing.' });
     }
 
     const med = store.familyMedicines.find(
@@ -1363,7 +1552,8 @@ export function createFamilyRouter() {
 
     const now = new Date().toISOString();
     const snoozeMins = parsed.data.status === 'snoozed' ? parsed.data.snoozeMinutes || 10 : undefined;
-    const snoozedUntil = snoozeMins ? new Date(Date.now() + snoozeMins * 60_000).toISOString() : undefined;
+    const at = answerTime(parsed.data.answeredAt);
+    const snoozedUntil = snoozeMins ? snoozeEnd(at, snoozeMins) : undefined;
 
     let log = store.familyDoseLogs.find(
       (l) =>
@@ -1373,7 +1563,15 @@ export function createFamilyRouter() {
         l.scheduledTime === parsed.data.scheduledTime
     );
 
+    if (!log && !med.reminderTimes.includes(scheduledTime) && store.familyDeliveries.length === 0) {
+      return res.status(400).json({ error: 'This medicine has no dose at that time.' });
+    }
+    if (log && keepsSavedAnswer(log, parsed.data.status, at)) {
+      return res.json({ ok: true, log: { id: log.id, status: log.status, snoozedUntil: log.snoozedUntil } });
+    }
+
     if (log) {
+      log.answeredAt = at.toISOString();
       log.status = parsed.data.status;
       log.snoozeMinutes = snoozeMins;
       log.snoozedUntil = snoozedUntil;
@@ -1396,6 +1594,7 @@ export function createFamilyRouter() {
         acknowledgedByMemberId: actor.memberId,
         noteEncrypted: parsed.data.note ? encryptSensitive(parsed.data.note) : undefined,
         loggedAt: now,
+        answeredAt: at.toISOString(),
       };
       store.familyDoseLogs.unshift(log);
     }
@@ -1421,7 +1620,7 @@ export function createFamilyRouter() {
       }
     }
 
-    writeStore(store);
+    await store.save();
 
     broadcastFamilyEvent(
       member.familyGroupId,
@@ -1439,18 +1638,20 @@ export function createFamilyRouter() {
     );
 
     res.json({ ok: true, log: { id: log.id, status: log.status, snoozedUntil: log.snoozedUntil } });
-  });
+  }));
 
   // Trigger a live test reminder specifically to a member's phone/stream
-  router.post('/members/:id/test-alert', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.post('/members/:id/test-alert', route(async (req, res) => {
+    const actor = actorOf(req);
 
-    const store = readStore();
+    const store = await load({ familyMembers: { where: { _id: req.params.id, familyGroupId: actor.familyGroupId } } }, ['familyDeliveries']);
     const member = store.familyMembers.find((m) => m.id === req.params.id && m.familyGroupId === actor.familyGroupId);
     if (!member) return res.status(404).json({ error: 'Member not found.' });
     if (actor.role === 'caregiver' || (actor.role === 'family_member' && actor.memberId !== member.id)) {
       return res.status(403).json({ error: 'Not allowed.' });
+    }
+    if (actor.role === 'owner' && !canOwnerManageMember(member)) {
+      return res.status(403).json({ error: 'This family member has not consented to schedule sharing.' });
     }
 
     const { date } = todayInTz(member.timezone || 'Asia/Kolkata');
@@ -1474,7 +1675,7 @@ export function createFamilyRouter() {
       deliveredAt: new Date().toISOString(),
     };
     store.familyDeliveries.unshift(delivery);
-    writeStore(store);
+    await store.save();
 
     broadcastFamilyEvent(
       member.familyGroupId,
@@ -1497,18 +1698,24 @@ export function createFamilyRouter() {
     );
 
     res.json({ ok: true, deliveryId: delivery.id });
-  });
+  }));
 
   // Adherence report (7-day breakdown per consented member)
-  router.get('/reports', (req, res) => {
-    const actor = resolveFamilyActor(req);
-    if (actor.invalidToken) return res.status(401).json({ error: 'Invalid or expired session token.' });
+  router.get('/reports', route(async (req, res) => {
+    const actor = actorOf(req);
 
-    const store = readStore();
     const days = req.query.range === 'monthly' ? 30 : 7;
+    const { familyGroupId } = actor;
+    const [familyMembers, familyMedicines, familyDoseLogs] = await Promise.all([
+      findRecords('familyMembers', { familyGroupId }),
+      findRecords('familyMedicines', { familyGroupId }),
+      findRecords('familyDoseLogs', { familyGroupId, date: { $gte: daysAgo(days) } }),
+    ]);
+    const store = { familyMembers, familyMedicines, familyDoseLogs };
     const members = store.familyMembers.filter((m) => {
       if (m.familyGroupId !== actor.familyGroupId) return false;
       if (actor.role === 'family_member') return m.id === actor.memberId;
+      if (actor.role === 'caregiver') return m.status === 'active' && m.consent.shareAdherenceReports;
       return m.status !== 'revoked' && m.status !== 'declined' && m.consent.shareAdherenceReports;
     });
 
@@ -1522,16 +1729,22 @@ export function createFamilyRouter() {
       adherence: number;
     }> = [];
 
-    for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86_400_000);
-      const dateStr = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+    // Each person's days follow their own time zone; the labels follow the reader's
+    const datesOf = new Map(members.map((m) => [m.id, lastDates(m.timezone, days)]));
+    const reader = familyMembers.find((m) => m.id === actor.memberId);
+    for (const [i, shownDate] of lastDates(reader?.timezone ?? 'Asia/Kolkata', days).entries()) {
+      const label = new Date(`${shownDate}T00:00:00Z`).toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        timeZone: 'UTC',
+      });
       let taken = 0;
       let missed = 0;
       let skipped = 0;
       let expected = 0;
 
       for (const m of members) {
+        const dateStr = datesOf.get(m.id)![i];
         const meds = store.familyMedicines.filter(
           (med) =>
             med.memberId === m.id &&
@@ -1555,7 +1768,7 @@ export function createFamilyRouter() {
       }
 
       daily.push({
-        date: dateStr,
+        date: shownDate,
         label,
         taken,
         missed,
@@ -1583,7 +1796,7 @@ export function createFamilyRouter() {
     });
 
     res.json({ range: days === 30 ? 'monthly' : 'weekly', daily, memberStats });
-  });
+  }));
 
   return router;
 }

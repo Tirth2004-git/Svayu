@@ -164,6 +164,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'Ask AI',
       vitals: 'Health Vitals',
       reports: 'Lab Reports',
+      library: 'Health Library',
       medicines: 'Medicines',
       reminders: 'Smart Reminders',
       family: 'Family Care',
@@ -179,6 +180,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'Speak or tap body pain',
       vitals: 'BP, sugar, heart, SpO2',
       reports: 'Scan PDF or photo',
+      library: 'Illnesses, medicines & sources',
       medicines: 'Reminders & timings',
       reminders: 'Medicine, meal & water alerts',
       family: 'OTP-verified family meds',
@@ -303,8 +305,8 @@ export const T: Record<Language, TranslationDict> = {
       privacyTitle: 'Consent & Data Control',
       doctorConsent: 'Allow Authorized Doctor View (audit logged)',
       shareConsent: 'Allow sharing approved summaries with doctors',
-      eraseData: 'Clear All My Medical Records',
-      signInTitle: 'Optional Account Sign-In',
+      eraseData: 'Erase All My Data',
+      signInTitle: 'My Account',
     },
   },
   gu: {
@@ -327,6 +329,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'AI સહાયક',
       vitals: 'આરોગ્ય માપ',
       reports: 'રિપોર્ટ',
+      library: 'આરોગ્ય માહિતી',
       medicines: 'દવાઓ',
       reminders: 'સ્માર્ટ રિમાઇન્ડર',
       family: 'પરિવાર કેર',
@@ -342,6 +345,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'બોલો અથવા દુખાવો બતાવો',
       vitals: 'BP, સુગર, હૃદય, SpO2',
       reports: 'PDF કે ફોટો વાંચો',
+      library: 'બીમારી, દવા અને સ્ત્રોત',
       medicines: 'સમયસર યાદ અપાવે',
       reminders: 'દવા, ભોજન અને પાણી એલર્ટ',
       family: 'OTPથી પરિવારની દવાઓ',
@@ -467,7 +471,7 @@ export const T: Record<Language, TranslationDict> = {
       doctorConsent: 'મંજૂર ડૉક્ટર વ્યૂની પરવાનગી આપો',
       shareConsent: 'સારાંશ શેર કરવાની પરવાનગી આપો',
       eraseData: 'બધો રેકોર્ડ ભૂંસી નાખો',
-      signInTitle: 'એકાઉન્ટ સાઇન-ઇન',
+      signInTitle: 'મારું ખાતું',
     },
   },
   hi: {
@@ -490,6 +494,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'AI सहायक',
       vitals: 'स्वास्थ्य माप',
       reports: 'रिपोर्ट',
+      library: 'स्वास्थ्य जानकारी',
       medicines: 'दवाएं',
       reminders: 'स्मार्ट रिमाइंडर',
       family: 'परिवार केयर',
@@ -505,6 +510,7 @@ export const T: Record<Language, TranslationDict> = {
       assistant: 'बोलें या दर्द का स्थान चुनें',
       vitals: 'BP, शुगर, दिल, SpO2',
       reports: 'PDF या फोटो स्कैन करें',
+      library: 'बीमारी, दवा और स्रोत',
       medicines: 'समय पर दवा की याद',
       reminders: 'दवा, भोजन और पानी अलर्ट',
       family: 'OTP से परिवार की दवाएं',
@@ -630,7 +636,35 @@ export const T: Record<Language, TranslationDict> = {
       doctorConsent: 'अधिकृत डॉक्टर व्यू की अनुमति दें',
       shareConsent: 'सारांश साझा करने की अनुमति दें',
       eraseData: 'मेरे सभी रिकॉर्ड हटाएं',
-      signInTitle: 'वैकल्पिक अकाउंट साइन-इन',
+      signInTitle: 'मेरा खाता',
     },
+  },
+};
+
+/** Messages about saving and loading, shared by several screens. */
+export const STATUS_TEXT: Record<
+  Language,
+  { loading: string; loadFailed: string; answerRejected: string; savedOffline: string; reviewed: string }
+> = {
+  en: {
+    loading: 'Loading your health records...',
+    loadFailed: 'This could not be loaded. Check your internet connection and try again.',
+    answerRejected: 'This answer could not be saved. Please open the reminder and record it again.',
+    savedOffline: 'No connection. Your answer is kept on this device and will be sent later.',
+    reviewed: 'Reviewed by your doctor',
+  },
+  gu: {
+    loading: 'તમારા આરોગ્ય રેકોર્ડ લોડ થઈ રહ્યા છે...',
+    loadFailed: 'આ લોડ થઈ શક્યું નહીં. ઇન્ટરનેટ કનેક્શન તપાસો અને ફરી પ્રયત્ન કરો.',
+    answerRejected: 'આ જવાબ સાચવી શકાયો નહીં. કૃપા કરીને રિમાઇન્ડર ખોલીને ફરી નોંધો.',
+    savedOffline: 'કનેક્શન નથી. તમારો જવાબ આ ઉપકરણ પર રાખ્યો છે અને પછી મોકલાશે.',
+    reviewed: 'તમારા ડૉક્ટરે તપાસ્યું છે',
+  },
+  hi: {
+    loading: 'आपके स्वास्थ्य रिकॉर्ड लोड हो रहे हैं...',
+    loadFailed: 'यह लोड नहीं हो सका। इंटरनेट कनेक्शन जांचें और फिर कोशिश करें।',
+    answerRejected: 'यह जवाब सहेजा नहीं जा सका। कृपया रिमाइंडर खोलकर फिर से दर्ज करें।',
+    savedOffline: 'कनेक्शन नहीं है। आपका जवाब इस डिवाइस पर रखा गया है और बाद में भेजा जाएगा।',
+    reviewed: 'आपके डॉक्टर ने देख लिया है',
   },
 };

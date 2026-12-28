@@ -1,8 +1,11 @@
 import { FileText, Loader2, Trash2, Upload } from 'lucide-react';
 import { useState } from 'react';
+import { AI_TEXT } from '../lib/aiText';
 import { apiFetch, fileToBase64 } from '../lib/api';
-import { T } from '../lib/i18n';
+import { T, STATUS_TEXT } from '../lib/i18n';
 import type { Language, MedicalReport } from '../types';
+import { AboutTests } from './AboutTests';
+import { OriginalFileButton } from './OriginalFileButton';
 
 const REPORT_TYPES = [
   'CBC (Blood Count)',
@@ -27,6 +30,7 @@ export function ReportsView({
   onRefresh: () => void;
 }) {
   const t = T[language];
+  const text = AI_TEXT[language].report;
   const [reportType, setReportType] = useState(REPORT_TYPES[0]);
   const [textContent, setTextContent] = useState('');
   const [fileInfo, setFileInfo] = useState<{ name: string; base64: string; mimeType: string } | null>(null);
@@ -76,8 +80,13 @@ export function ReportsView({
   };
 
   const handleDelete = async (id: string) => {
-    await apiFetch(`/api/reports/${id}`, { method: 'DELETE' });
-    onRefresh();
+    setError('');
+    try {
+      await apiFetch(`/api/reports/${id}`, { method: 'DELETE' });
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete this report');
+    }
   };
 
   return (
@@ -157,15 +166,26 @@ export function ReportsView({
                   <p className="mt-1 text-xs text-[#4b6353]">
                     {rep.reportDate} · {rep.reportType} · {rep.labName}
                   </p>
+                  {rep.doctorReviewStatus === 'reviewed' && (
+                    <p className="mt-1 text-xs font-medium text-[#15803d]">{STATUS_TEXT[language].reviewed}</p>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(rep.id)}
-                  className="p-2 text-[#4b6353] hover:text-red-600 cursor-pointer"
-                  aria-label="Delete report"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {rep.uploadId && (
+                    <OriginalFileButton
+                      language={language}
+                      getLink={() => apiFetch<{ url: string }>(`/api/uploads/${rep.uploadId}/access`)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(rep.id)}
+                    className="p-2 text-[#4b6353] hover:text-red-600 cursor-pointer"
+                    aria-label="Delete report"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {rep.extractedFacts.length > 0 && (
@@ -173,10 +193,10 @@ export function ReportsView({
                   <table className="w-full text-sm text-left">
                     <thead className="bg-[#f6faf7] text-xs text-[#4b6353] border-b border-[#dce6df]">
                       <tr>
-                        <th className="py-2.5 px-4 font-medium">Test</th>
-                        <th className="py-2.5 px-4 font-medium text-right">Result</th>
-                        <th className="py-2.5 px-4 font-medium">Lab Range</th>
-                        <th className="py-2.5 px-4 font-medium">Flag</th>
+                        <th className="py-2.5 px-4 font-medium">{text.test}</th>
+                        <th className="py-2.5 px-4 font-medium text-right">{text.result}</th>
+                        <th className="py-2.5 px-4 font-medium">{text.range}</th>
+                        <th className="py-2.5 px-4 font-medium">{text.flag}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#dce6df]">
@@ -193,10 +213,12 @@ export function ReportsView({
                                 ? 'text-red-700'
                                 : row.status === 'borderline'
                                 ? 'text-amber-700'
-                                : 'text-[#15803d]'
+                                : row.status === 'normal'
+                                ? 'text-[#15803d]'
+                                : 'text-[#4b6353]'
                             }`}
                           >
-                            {row.status}
+                            {text.status[row.status] ?? row.status}
                           </td>
                         </tr>
                       ))}
@@ -209,7 +231,27 @@ export function ReportsView({
                 <p className="text-xs font-semibold text-[#15803d]">{t.reports.aiExplanation}</p>
                 <p className="text-sm text-[#112217] leading-relaxed">{rep.aiExplanation}</p>
                 {rep.comparisonNote && (
-                  <p className="text-xs text-[#4b6353]">Comparison: {rep.comparisonNote}</p>
+                  <p className="text-xs text-[#4b6353]">
+                    {text.comparison} {rep.comparisonNote}
+                  </p>
+                )}
+                {rep.extractedFacts.some((f) => ['high', 'low', 'borderline'].includes(f.status)) && (
+                  <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    {text.oneValue}
+                  </p>
+                )}
+                {rep.doctorQuestions?.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold text-[#0e3a20]">{text.questions}</p>
+                    <ul className="mt-1 list-disc list-inside text-sm text-[#112217] space-y-0.5">
+                      {rep.doctorQuestions.map((q, i) => (
+                        <li key={i}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rep.extractedFacts.length > 0 && (
+                  <AboutTests key={language} reportId={rep.id} language={language} label={text.about} />
                 )}
                 <p className="text-[11px] text-[#4b6353]">{rep.sourceNote}</p>
               </div>

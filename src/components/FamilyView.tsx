@@ -19,8 +19,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { apiFetch, getFamilyToken, setFamilyToken } from '../lib/api';
+import { ApiError, apiFetch, canRetryLater, getAuthToken, getFamilyToken, setFamilyToken, signOutFamily } from '../lib/api';
 import { FAMILY_I18N } from '../lib/familyI18n';
+import { STATUS_TEXT } from '../lib/i18n';
 import {
   diagnoseNotificationPermission,
   getNowInTimezone,
@@ -48,6 +49,8 @@ interface QueuedAck {
   date: string;
   status: 'taken' | 'snoozed' | 'skipped';
   snoozeMinutes?: number;
+  /** When the person answered, for an answer that is sent later. */
+  answeredAt?: string;
 }
 
 interface ReportPayload {
@@ -108,6 +111,12 @@ function writeQueue(items: QueuedAck[]) {
   }
 }
 
+const CONSENT_ROWS = [
+  { key: 'shareScheduleWithOwner', label: 'shareSchedule' },
+  { key: 'shareAdherenceReports', label: 'shareReports' },
+  { key: 'missedDoseAlertsToCaregivers', label: 'missedAlerts' },
+] as const;
+
 export function FamilyView({
   language,
   embedded = false,
@@ -147,7 +156,6 @@ export function FamilyView({
     name: string;
     inviteCode: string;
     smsSent: boolean;
-    previewOtp?: string;
     phone: string;
   } | null>(null);
   const [sendingInvite, setSendingInvite] = useState(false);
@@ -156,8 +164,12 @@ export function FamilyView({
   const [otpPhone, setOtpPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [deviceLabel, setDeviceLabel] = useState('');
-  const [otpPreview, setOtpPreview] = useState('');
-  const [otpConsentAlerts, setOtpConsentAlerts] = useState(false);
+  // What a person agrees to share when they accept the invitation
+  const [joinConsent, setJoinConsent] = useState({
+    shareScheduleWithOwner: true,
+    shareAdherenceReports: true,
+    missedDoseAlertsToCaregivers: false,
+  });
   const [verifyingOtp, setVerifyingOtp] = useState(false);
 
   // Medicine Add/Edit form
@@ -166,7 +178,7 @@ export function FamilyView({
   const [medName, setMedName] = useState('');
   const [medStrength, setMedStrength] = useState('');
   const [medType, setMedType] = useState<MedicineFormType>('tablet');
-  const [medDose, setMedDose] = useState('1 tablet');
+  const [medDose, setMedDose] = useState('');
   const [freqPreset, setFreqPreset] = useState<FrequencyPreset>('twice');
   const [reminderTimes, setReminderTimes] = useState<string[]>(['08:00', '20:00']);
   const [foodTiming, setFoodTiming] = useState<'before_food' | 'after_food' | 'with_food'>('after_food');
@@ -181,6 +193,11 @@ export function FamilyView({
   const [reportData, setReportData] = useState<ReportPayload | null>(null);
 
   const loadOverview = useCallback(async () => {
+    if (!getFamilyToken() && !getAuthToken()) {
+      setOverview(null);
+      setLoading(false);
+      return;
+    }
     try {
       const data = await apiFetch<FamilyOverviewPayload>('/api/family/overview', {}, false, true);
       setOverview(data);
@@ -195,14 +212,25 @@ export function FamilyView({
         setSelectedMemberId(firstManageable.id);
       }
     } catch (err) {
-      // Offline fallback to cached schedule display (read-only)
-      try {
-        const cached = localStorage.getItem(OFFLINE_FAMILY_CACHE);
-        if (cached) {
-          setOverview(JSON.parse(cached) as FamilyOverviewPayload);
+      if (err instanceof ApiError) {
+        // The server refused this session, so stop showing what it loaded earlier
+        if (err.status === 401 || err.status === 403) {
+          const wasMember = getFamilyToken() !== null;
+          setFamilyToken(null);
+          setOverview(null);
+          localStorage.removeItem(OFFLINE_FAMILY_CACHE);
+          if (wasMember && getAuthToken()) loadOverview(); // fall back to the owner's own session
         }
-      } catch {
-        // ignore
+      } else {
+        // Offline fallback to cached schedule display (read-only)
+        try {
+          const cached = localStorage.getItem(OFFLINE_FAMILY_CACHE);
+          if (cached) {
+            setOverview(JSON.parse(cached) as FamilyOverviewPayload);
+          }
+        } catch {
+          // ignore
+        }
       }
       setError(err instanceof Error ? err.message : 'Unable to load family data');
     } finally {
@@ -242,8 +270,9 @@ export function FamilyView({
           false,
           true
         );
-      } catch {
-        remaining.push(item);
+      } catch (err) {
+        if (canRetryLater(err)) remaining.push(item);
+        else setError(STATUS_TEXT[language].answerRejected);
       }
     }
     writeQueue(remaining);
@@ -252,7 +281,7 @@ export function FamilyView({
       setNotice('Synced offline dose records.');
       loadOverview();
     }
-  }, [loadOverview]);
+  }, [loadOverview, language]);
 
   useEffect(() => {
     window.addEventListener('online', flushOfflineQueue);
@@ -262,9 +291,34 @@ export function FamilyView({
 
   // Live SSE cross-device stream for this session (owner/member/caregiver)
   useEffect(() => {
-    const token = getFamilyToken();
-    const url = token ? `/api/family/stream?token=${encodeURIComponent(token)}` : '/api/family/stream';
-    const es = new EventSource(url);
+    if (!(getFamilyToken() || getAuthToken()) || !overview) return;
+    let es: EventSource | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+
+    // Each ticket opens the stream once, so every reconnection asks for a new one
+    const connect = async () => {
+      try {
+        const { ticket } = await apiFetch<{ ticket: string }>('/api/family/stream-ticket', { method: 'POST' }, false, true);
+        if (stopped) return;
+        es = new EventSource(`/api/family/stream?ticket=${encodeURIComponent(ticket)}`);
+        listen(es);
+        es.onerror = () => {
+          es?.close();
+          reconnect();
+        };
+      } catch (err) {
+        // The server refused this session, so asking again would not help
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) return;
+        reconnect();
+      }
+    };
+    const reconnect = () => {
+      clearTimeout(retry);
+      if (!stopped) retry = setTimeout(connect, 5000);
+    };
+
+    const listen = (es: EventSource) => {
 
     es.addEventListener('reminder', (ev) => {
       try {
@@ -315,8 +369,14 @@ export function FamilyView({
     es.addEventListener('dose_updated', () => {
       loadOverview();
     });
+    };
 
-    return () => es.close();
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      es?.close();
+    };
   }, [overview?.session.userId, overview?.session.role, loadOverview]);
 
   const handleAck = async (
@@ -344,6 +404,7 @@ export function FamilyView({
       }
       return;
     }
+    const answeredAt = new Date().toISOString();
     const payload: QueuedAck = { memberId, medicineId, scheduledTime, date, status, snoozeMinutes };
     try {
       await apiFetch('/api/family/doses/ack', { method: 'POST', body: JSON.stringify(payload) }, false, true);
@@ -358,8 +419,13 @@ export function FamilyView({
         setLiveBanner(null);
       }
       loadOverview();
-    } catch {
-      const next = [...readQueue(), payload];
+    } catch (err) {
+      if (!canRetryLater(err)) {
+        setError(err instanceof Error ? err.message : STATUS_TEXT[language].answerRejected);
+        loadOverview();
+        return;
+      }
+      const next = [...readQueue(), { ...payload, answeredAt }];
       writeQueue(next);
       setOfflineQueueCount(next.length);
       setNotice('Offline: saved locally and will sync when internet returns.');
@@ -376,7 +442,6 @@ export function FamilyView({
         member: { name: string; inviteCode: string };
         smsSent: boolean;
         smsError?: string;
-        previewOtp?: string;
       }>(
         '/api/family/members/invite',
         {
@@ -392,14 +457,17 @@ export function FamilyView({
         false,
         true
       );
-      setInvResult({ ...res.member, smsSent: res.smsSent, previewOtp: res.previewOtp, phone: invPhone.trim() });
+      setInvResult({ ...res.member, smsSent: res.smsSent, phone: invPhone.trim() });
       setSmsWarning(res.smsError || '');
       setOtpPhone(invPhone.trim());
-      if (res.previewOtp) setOtpPreview(res.previewOtp);
       setInvName('');
       setInvRel('');
       setInvPhone('');
-      setNotice(`Invitation created for ${res.member.name}. Share the 6-digit verification code below.`);
+      setNotice(
+        res.smsSent
+          ? `Invitation created for ${res.member.name}. The verification code was sent to their phone by SMS.`
+          : `Invitation created for ${res.member.name}, but the code could not be sent by SMS.`
+      );
       loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to invite member');
@@ -413,14 +481,13 @@ export function FamilyView({
     setError('');
     setSmsWarning('');
     try {
-      const res = await apiFetch<{ smsSent: boolean; smsError?: string; previewOtp?: string; memberName: string }>(
+      const res = await apiFetch<{ message: string }>(
         '/api/family/otp/send',
         { method: 'POST', body: JSON.stringify({ phone: otpPhone.trim() }) }
       );
-      if (res.previewOtp) setOtpPreview(res.previewOtp);
-      setNotice(`Verification code ready for ${res.memberName}.`);
+      setNotice(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not generate verification code');
+      setError(err instanceof Error ? err.message : 'Could not send verification code');
     }
   };
 
@@ -440,16 +507,11 @@ export function FamilyView({
           deviceLabel: deviceLabel.trim() || undefined,
           platform: 'android',
           acceptInvitation: true,
-          consent: {
-            shareScheduleWithOwner: true,
-            shareAdherenceReports: true,
-            missedDoseAlertsToCaregivers: otpConsentAlerts,
-          },
+          consent: joinConsent,
         }),
       });
       setFamilyToken(res.token);
       setOtpCode('');
-      setOtpPreview('');
       setNotice(`Connected as ${res.session.name} (${t.roles[res.session.role]}).`);
       setTab('myPhone');
       await loadOverview();
@@ -461,8 +523,9 @@ export function FamilyView({
   };
 
   const handleSwitchToOwner = async () => {
-    setFamilyToken(null);
-    setNotice('Switched back to Owner View.');
+    signOutFamily();
+    localStorage.removeItem(OFFLINE_FAMILY_CACHE);
+    if (getAuthToken()) setNotice('Switched back to Owner View.');
     setTab('dashboard');
     await loadOverview();
   };
@@ -541,7 +604,7 @@ export function FamilyView({
     setMedName('');
     setMedStrength('');
     setMedType('tablet');
-    setMedDose('1 tablet');
+    setMedDose('');
     setFreqPreset('twice');
     setReminderTimes(['08:00', '20:00']);
     setFoodTiming('after_food');
@@ -623,6 +686,8 @@ export function FamilyView({
     return overview.todaySchedule.filter((s) => s.status === statusFilter);
   }, [overview, statusFilter]);
 
+  // No family or patient session: only the member OTP sign-in form is shown
+  const signedOut = !loading && !overview && !getFamilyToken() && !getAuthToken();
   const activeSession = overview?.session;
   const isMemberSession = activeSession && activeSession.role !== 'owner';
   const myMemberRecord = overview?.members.find((m) => m.id === activeSession?.memberId) || null;
@@ -661,7 +726,7 @@ export function FamilyView({
               onClick={handleSwitchToOwner}
               className="min-h-[42px] px-3.5 rounded-xl border border-[#dce6df] bg-white text-xs font-semibold text-[#112217] hover:bg-[#f6faf7] cursor-pointer"
             >
-              {t.actions.backToOwner}
+              {getAuthToken() ? t.actions.backToOwner : 'Sign Out'}
             </button>
           )}
           <button
@@ -759,7 +824,7 @@ export function FamilyView({
       )}
 
       {/* Large Elderly-Friendly Tab Bar */}
-      <div className="flex flex-wrap gap-2 p-1.5 bg-[#e8f2ec] rounded-2xl w-fit">
+      <div className={`flex-wrap gap-2 p-1.5 bg-[#e8f2ec] rounded-2xl w-fit ${signedOut ? 'hidden' : 'flex'}`}>
         {([
           { id: 'dashboard', label: t.tabs.dashboard, icon: Users },
           { id: 'myPhone', label: t.tabs.myPhone, icon: Smartphone },
@@ -780,6 +845,12 @@ export function FamilyView({
           </button>
         ))}
       </div>
+
+      {signedOut && (
+        <p className="text-sm text-[#4b6353]">
+          Invited by a family member? Verify your mobile number below. To manage your own family, sign in from Home first.
+        </p>
+      )}
 
       {loading && !overview && (
         <div className="rounded-2xl bg-white border border-[#dce6df] p-8 text-center text-sm text-[#4b6353]">
@@ -996,7 +1067,7 @@ export function FamilyView({
                                 item.memberId,
                                 item.medicineId,
                                 item.scheduledTime,
-                                overview.today,
+                                item.date,
                                 'taken'
                               )
                             }
@@ -1021,7 +1092,7 @@ export function FamilyView({
                                 item.memberId,
                                 item.medicineId,
                                 item.scheduledTime,
-                                overview.today,
+                                item.date,
                                 'missed'
                               )
                             }
@@ -1036,7 +1107,7 @@ export function FamilyView({
                                 item.memberId,
                                 item.medicineId,
                                 item.scheduledTime,
-                                overview.today,
+                                item.date,
                                 'skipped'
                               )
                             }
@@ -1059,7 +1130,7 @@ export function FamilyView({
                                 item.memberId,
                                 item.medicineId,
                                 item.scheduledTime,
-                                overview.today,
+                                item.date,
                                 'snoozed',
                                 m
                               )
@@ -1080,7 +1151,7 @@ export function FamilyView({
       )}
 
       {/* TAB 2: MY PHONE ALERTS (Dedicated Member Device Experience) */}
-      {tab === 'myPhone' && overview && (
+      {(tab === 'myPhone' || signedOut) && (overview || signedOut) && (
         <div className="space-y-6">
           {/* Switch / Sign in on this phone via OTP */}
           {!isMemberSession ? (
@@ -1116,11 +1187,6 @@ export function FamilyView({
                   Send OTP
                 </button>
               </div>
-              {otpPreview && (
-                <p className="text-sm text-[#0e3a20] bg-[#f0fdf4] border border-[#15803d]/30 rounded-xl px-4 py-2.5">
-                  In-app verification code: <strong className="tabular-nums">{otpPreview}</strong>
-                </p>
-              )}
               <div className="flex flex-wrap gap-3 items-center">
                 <input
                   required
@@ -1130,15 +1196,17 @@ export function FamilyView({
                   placeholder={t.labels.enterOtp}
                   className="w-48 min-h-[50px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-lg font-bold tracking-widest tabular-nums"
                 />
-                <label className="flex items-center gap-2 text-sm text-[#112217]">
-                  <input
-                    type="checkbox"
-                    checked={otpConsentAlerts}
-                    onChange={(e) => setOtpConsentAlerts(e.target.checked)}
-                    className="w-5 h-5 accent-[#15803d]"
-                  />
-                  <span>{t.labels.missedAlerts}</span>
-                </label>
+                {CONSENT_ROWS.map((row) => (
+                  <label key={row.key} className="flex items-center gap-2 text-sm text-[#112217]">
+                    <input
+                      type="checkbox"
+                      checked={joinConsent[row.key]}
+                      onChange={(e) => setJoinConsent({ ...joinConsent, [row.key]: e.target.checked })}
+                      className="w-5 h-5 accent-[#15803d]"
+                    />
+                    <span>{t.labels[row.label]}</span>
+                  </label>
+                ))}
                 <button
                   type="submit"
                   disabled={verifyingOtp || otpCode.length !== 6}
@@ -1198,7 +1266,7 @@ export function FamilyView({
                           <button
                             type="button"
                             onClick={() =>
-                              handleAck(item.memberId, item.medicineId, item.scheduledTime, overview.today, 'taken')
+                              handleAck(item.memberId, item.medicineId, item.scheduledTime, item.date, 'taken')
                             }
                             className="min-h-[60px] rounded-2xl bg-[#15803d] text-white text-lg font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                           >
@@ -1208,7 +1276,7 @@ export function FamilyView({
                           <button
                             type="button"
                             onClick={() =>
-                              handleAck(item.memberId, item.medicineId, item.scheduledTime, overview.today, 'snoozed', 10)
+                              handleAck(item.memberId, item.medicineId, item.scheduledTime, item.date, 'snoozed', 10)
                             }
                             className="min-h-[60px] rounded-2xl border-2 border-[#15803d]/40 bg-[#f0fdf4] text-[#0e3a20] text-lg font-bold cursor-pointer"
                           >
@@ -1217,7 +1285,7 @@ export function FamilyView({
                           <button
                             type="button"
                             onClick={() =>
-                              handleAck(item.memberId, item.medicineId, item.scheduledTime, overview.today, 'skipped')
+                              handleAck(item.memberId, item.medicineId, item.scheduledTime, item.date, 'skipped')
                             }
                             className="min-h-[60px] rounded-2xl border-2 border-red-200 bg-white text-red-700 text-lg font-bold cursor-pointer"
                           >
@@ -1344,9 +1412,10 @@ export function FamilyView({
               <div className="rounded-xl bg-[#f0fdf4] border border-[#15803d]/30 p-4 space-y-1.5 text-sm text-[#0e3a20]">
                 <p className="font-bold">Invitation created for {invResult.name}</p>
                 <p>Invite Code: <strong className="tabular-nums">{invResult.inviteCode}</strong></p>
-                <p className="text-[#15803d]">
-                  Share this 6-digit verification code in-app:{' '}
-                  <strong className="tabular-nums text-base">{invResult.previewOtp}</strong>
+                <p className={invResult.smsSent ? 'text-[#15803d]' : 'text-amber-900'}>
+                  {invResult.smsSent
+                    ? 'The 6-digit verification code was sent to their phone by SMS.'
+                    : 'The code was not sent. Once SMS is working on the server, use Resend to send a new one.'}
                 </p>
               </div>
             )}
@@ -1398,21 +1467,18 @@ export function FamilyView({
                   className="w-full min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base"
                 />
               </div>
-              <label className="flex items-start gap-2.5 text-sm text-[#112217]">
-                <input
-                  type="checkbox"
-                  checked={otpConsentAlerts}
-                  onChange={(e) => setOtpConsentAlerts(e.target.checked)}
-                  className="w-5 h-5 accent-[#15803d] mt-0.5"
-                />
-                <span>{t.labels.missedAlerts}</span>
-              </label>
+              {CONSENT_ROWS.map((row) => (
+                <label key={row.key} className="flex items-center gap-2 text-sm text-[#112217]">
+                  <input
+                    type="checkbox"
+                    checked={joinConsent[row.key]}
+                    onChange={(e) => setJoinConsent({ ...joinConsent, [row.key]: e.target.checked })}
+                    className="w-5 h-5 accent-[#15803d]"
+                  />
+                  <span>{t.labels[row.label]}</span>
+                </label>
+              ))}
             </div>
-            {otpPreview && (
-              <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2">
-                Preview OTP: <strong className="tabular-nums">{otpPreview}</strong>
-              </p>
-            )}
             <button
               type="submit"
               disabled={verifyingOtp || otpCode.length !== 6}
@@ -1505,6 +1571,7 @@ export function FamilyView({
                   <input
                     required
                     value={medDose}
+                    placeholder="1 tablet"
                     onChange={(e) => setMedDose(e.target.value)}
                     className="w-full min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
                   />
