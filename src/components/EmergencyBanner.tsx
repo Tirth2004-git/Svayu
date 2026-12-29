@@ -2,7 +2,8 @@ import { AlertTriangle, PhoneCall } from 'lucide-react';
 import { T } from '../lib/i18n';
 import type { Language } from '../types';
 
-export function EmergencyBanner({ language, compact = false }: { language: Language; compact?: boolean }) {
+/** `stacked` puts the call buttons under the text, for narrow places such as a chat message. */
+export function EmergencyBanner({ language, compact = false, stacked = false }: { language: Language; compact?: boolean; stacked?: boolean }) {
   const t = T[language];
   return (
     <div
@@ -11,7 +12,7 @@ export function EmergencyBanner({ language, compact = false }: { language: Langu
       }`}
       role="alert"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className={`flex flex-col justify-between gap-4 ${stacked ? '' : 'sm:flex-row sm:items-center'}`}>
         <div className="flex items-start gap-3">
           <div className="w-11 h-11 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
             <AlertTriangle className="w-6 h-6" />

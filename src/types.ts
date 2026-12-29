@@ -25,11 +25,48 @@ export interface AuthUser {
   role: UserRole;
 }
 
+export interface PatientAddress {
+  countryCode: string;
+  country: string;
+  stateCode: string;
+  state: string;
+  districtCode: string;
+  district: string;
+  talukaCode: string;
+  taluka: string;
+  placeCode: string;
+  place: string;
+  pincode: string;
+  pincodeListed: boolean;
+  postOffice?: string;
+  line: string;
+}
+
+export interface DoctorPermissions {
+  summaries: boolean;
+  reports: boolean;
+  vitals: boolean;
+  medicines: boolean;
+}
+
 export interface PatientProfile {
   id: string;
   fullName: string;
+  dateOfBirth?: string;
+  /** Worked out by the server. 0 when it is not known. */
   age: number;
-  sex: 'male' | 'female' | 'other';
+  sex: '' | 'male' | 'female' | 'other' | 'prefer_not_to_say';
+  photoUploadId?: string;
+  alternativePhone?: string;
+  address?: PatientAddress;
+  previousSurgeries?: string[];
+  medicalNotes?: string;
+  emergencyContactRelationship?: '' | 'father' | 'mother' | 'brother' | 'sister' | 'spouse' | 'son' | 'daughter' | 'friend' | 'other';
+  emergencyContactPhone2?: string;
+  shareSummariesConsent?: boolean;
+  shareVitalsConsent?: boolean;
+  shareMedicinesConsent?: boolean;
+  consentChangedAt?: Record<string, string>;
   bloodGroup: string;
   district: string;
   phone: string;
@@ -53,13 +90,15 @@ export interface SymptomRecord {
   symptoms: string;
   bodyLocation: string;
   duration: string;
-  severity: 'mild' | 'moderate' | 'severe';
+  /** Left out when the patient did not say. */
+  severity?: 'mild' | 'moderate' | 'severe';
   associatedSymptoms: string;
   followUpAnswers: Array<{ question: string; answer: string }>;
   aiSummary: string;
   possibleConditions: string[];
   recommendedSpecialist: string;
   isEmergency: boolean;
+  helpful?: boolean;
 }
 
 export interface SuggestedMedicine {
@@ -130,6 +169,8 @@ export interface AssistantResponse {
   };
   disclaimer: string;
   sources?: KnowledgeSource[];
+  /** The saved consultation. Questions asked before an answer are not saved, so they have none. */
+  recordId?: string;
 }
 
 export interface LabTestRow {
@@ -604,6 +645,8 @@ export interface FamilyMemberPublic {
   id: string;
   name: string;
   relationship: string;
+  contactType: 'phone' | 'email';
+  /** The hidden form of the phone number or email address. */
   phoneMasked: string;
   role: Exclude<FamilyRole, 'owner'>;
   status: FamilyInviteStatus;
@@ -665,7 +708,7 @@ export interface FamilyDeliveryPublic {
   scheduledTime: string;
   date: string;
   kind: 'dose_reminder' | 'caregiver_missed_alert' | 'invitation';
-  channel: 'device_stream' | 'local_notification' | 'sms_webhook';
+  channel: 'device_stream' | 'local_notification' | 'sms_webhook' | 'email';
   status: 'queued' | 'delivered' | 'acknowledged' | 'snoozed' | 'skipped' | 'missed' | 'blocked_no_consent';
   createdAt: string;
   deliveredAt?: string;
@@ -683,6 +726,7 @@ export interface FamilyOverviewPayload {
   session: FamilySessionInfo;
   encryptionEnabled: boolean;
   smsConfigured: boolean;
+  emailConfigured: boolean;
   today: string;
   members: FamilyMemberPublic[];
   todaySchedule: Array<{

@@ -212,7 +212,7 @@ describe('private files', () => {
     const url = `/api/doctor/patients/${made.report.patientId}/reports/${made.report.id}/file`;
     const open = async () => (await app.request('GET', url, { token: doctor.token })).status;
     assert.equal(await open(), 403);
-    await app.request('POST', '/api/patient/doctors', { token: bela, body: { email: 'doc@example.com' } });
+    await app.request('POST', '/api/patient/doctors', { token: bela, body: { email: 'doc@example.com', switchOnConsents: true } });
     assert.equal(await open(), 200);
     await app.request('PUT', '/api/patient/profile', { token: bela, body: { shareReportsConsent: false } });
     assert.equal(await open(), 403);
@@ -222,7 +222,7 @@ describe('private files', () => {
     const carol = await app.registerPatient();
     await send('report', PDF, carol.token);
     cloud.failing = true;
-    assert.equal((await app.request('DELETE', '/api/patient/data', { token: carol.token })).status, 200);
+    assert.equal((await app.request('DELETE', '/api/patient/data', { token: carol.token, body: { password: carol.password, confirm: 'DELETE' } })).status, 200);
     await new Promise((r) => setTimeout(r, 1500));
     const raw = await rawDatabase(app.mongoUrl);
     assert.equal(raw.file_deletions.length, 1); // Still waiting, and tried again later

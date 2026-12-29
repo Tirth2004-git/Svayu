@@ -4,10 +4,13 @@ import { z } from 'zod';
 import { deliverOtp, getServerSecurityStatus, otpConsoleLogEnabled } from './config.ts';
 import { decryptSensitive, encryptSensitive, isEncryptionConfigured } from './encryption.ts';
 import { otpLimit } from './middleware/limits.ts';
+import { checkEmailAvailable, CODE_MS, COOLDOWN_MS, emailConfigured, MAX_CODE_ATTEMPTS, sendEmail } from './utils/email.ts';
+import { familyCodeEmail, invitationEmail } from './utils/emailTemplates.ts';
 import { ConflictError, findRecords, load, phoneLookup, RECORDS } from './repositories/records.ts';
 import { answerTime, keepsSavedAnswer, snoozeEnd } from './services/answers.ts';
 import { addAuditLog } from './services/audit.ts';
 import { accountOf } from './services/accounts.ts';
+import { verifyToken } from './services/auth.ts';
 import { hashPassword, signatureMatches, signBody, verifyPassword } from './services/auth.ts';
 import { endSession, sessionEnded } from './services/sessions.ts';
 import type {
@@ -47,6 +50,34 @@ export function maskPhone(normalized: string): string {
   const last3 = digits.slice(-3);
   const prefix = normalized.startsWith('+91') ? '+91' : normalized.slice(0, 3);
   return `${prefix} ••••• ••${last3}`;
+}
+
+export function maskEmail(address: string): string {
+  const [name, domain] = address.split('@');
+  return `${name.slice(0, name.length > 2 ? 2 : 1)}•••@${domain}`;
+}
+
+/** An email address, or a phone number for families that joined by phone. Exactly one of them. */
+const contactFields = {
+  email: z.string().trim().toLowerCase().email().max(180).optional(),
+  phone: z.string().min(8).max(20).optional(),
+};
+const oneContact = (c: { email?: string; phone?: string }) => Boolean(c.email) !== Boolean(c.phone);
+
+interface Contact {
+  type: 'email' | 'phone';
+  value: string;
+  hash: string;
+  masked: string;
+}
+
+function contactOf({ email, phone }: { email?: string; phone?: string }): Contact {
+  if (email) {
+    const hash = crypto.createHash('sha256').update(`svayu-email:${email}`).digest('hex');
+    return { type: 'email', value: email, hash, masked: maskEmail(email) };
+  }
+  const value = normalizePhone(phone ?? '');
+  return { type: 'phone', value, hash: hashPhone(value), masked: maskPhone(value) };
 }
 
 // ---------- Family Session Tokens (HMAC-SHA256) ----------
@@ -166,12 +197,12 @@ async function actorOfToken(rawToken: string): Promise<ResolvedActor | null> {
   return { token: rawToken, userId: user.id, familyGroupId: user.id, role: 'owner', name: user.name };
 }
 
-/** Everyone still invited or connected with this phone number, newest first. */
+/** Everyone still invited or connected with this phone number or email address, newest first. */
 function findMembersByPhone(phoneHash: string): Promise<FamilyMember[]> {
   return findRecords('familyMembers', { phoneLookup: phoneLookup(phoneHash), status: { $ne: 'revoked' } });
 }
 
-// ---------- SMS limits ----------
+// ---------- Limits for codes and invitations, by SMS or email ----------
 // Kept in this server's memory, like the limits in middleware/limits.ts
 const HOUR_MS = 60 * 60_000;
 const smsTimes = new Map<string, number[]>();
@@ -184,8 +215,10 @@ function allowSms(key: string, max: number, windowMs: number): boolean {
   smsTimes.set(key, [...recent, now]);
   return true;
 }
-/** Five texts an hour to one number, invitations included. */
+/** Five messages an hour to one number or address, invitations included. */
 const allowSmsToPhone = (phoneHash: string) => allowSms(`phone:${phoneHash}`, 5, HOUR_MS);
+/** One code a minute. Counted for unknown addresses too, so the answer shows nothing about members. */
+const allowCodeNow = (phoneHash: string) => allowSms(`code:${phoneHash}`, 1, COOLDOWN_MS);
 /** Twenty invitations a day by one family owner. */
 const allowInvitation = (ownerId: string) => allowSms(`owner:${ownerId}`, 20, 24 * HOUR_MS);
 
@@ -505,6 +538,12 @@ function closeStreams(matches: (actor: ResolvedActor) => boolean) {
 const closeMemberStreams = (memberId: string) => closeStreams((actor) => actor.memberId === memberId);
 /** For signing out. */
 export const closeStreamsOfSession = (token: string) => closeStreams((actor) => actor.token === token);
+/** All live streams of an account, or only those of one device. */
+export const closeStreamsOfUser = (userId: string, sessionId?: string) =>
+  closeStreams((actor) => {
+    const claims = verifyToken(actor.token);
+    return claims?.userId === userId && (!sessionId || claims.sessionId === sessionId);
+  });
 
 /** Shows that this person's device is connected. */
 async function refreshLastSeen({ memberId }: ResolvedActor): Promise<void> {
@@ -663,6 +702,7 @@ export function createFamilyRouter() {
         id: m.id,
         name: m.name,
         relationship: m.relationship,
+        contactType: m.contactType ?? 'phone',
         phoneMasked: own ? m.phoneMasked : '',
         role: m.role,
         status: m.status,
@@ -883,6 +923,7 @@ export function createFamilyRouter() {
       },
       encryptionEnabled: isEncryptionConfigured(),
       smsConfigured: isSmsConfigured(),
+      emailConfigured: emailConfigured(),
       today,
       members: membersPublic,
       todaySchedule,
@@ -898,11 +939,17 @@ export function createFamilyRouter() {
   const inviteSchema = z.object({
     name: z.string().min(2).max(100),
     relationship: z.string().min(2).max(60),
-    phone: z.string().min(8).max(20),
+    ...contactFields,
     role: z.enum(['family_member', 'caregiver']).default('family_member'),
     language: z.enum(['en', 'gu', 'hi']).default('en'),
     timezone: timezone.default('Asia/Kolkata'),
-  });
+  }).refine(oneContact);
+
+  /** The code is not in this email: it would expire before most people read it. They ask for one when they open it. */
+  const sendInvitation = (to: string, inviter: string) => {
+    const link = `${new URL(process.env.APP_URL?.trim() || 'http://localhost:3000').origin}/#family`;
+    return sendEmail(to, invitationEmail(inviter, link), '[Svayu dev family invitation] An email would be sent now.');
+  };
 
   router.post('/members/invite', route(async (req, res) => {
     const actor = actorOf(req);
@@ -912,26 +959,28 @@ export function createFamilyRouter() {
 
     const parsed = inviteSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Enter a valid name, relationship, and mobile number.' });
+      return res.status(400).json({ error: 'Enter a valid name, relationship, and email address.' });
     }
+    const contact = contactOf(parsed.data);
+    if (contact.type === 'email') await checkEmailAvailable('Email is not set up on the server, so invitations cannot be sent.');
 
     const store = await load({ familyMembers: { where: { familyGroupId: actor.familyGroupId } } }, [
       'familyOtpChallenges',
       'familyDeliveries',
       'auditLogs',
     ]);
-    const phoneE164 = normalizePhone(parsed.data.phone);
-    if (phoneE164.replace(/\D/g, '').length < 10) {
+    if (contact.type === 'phone' && contact.value.replace(/\D/g, '').length < 10) {
       return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
     }
-    const pHash = hashPhone(phoneE164);
+    const pHash = contact.hash;
 
     if (
       store.familyMembers.some(
         (m) => m.familyGroupId === actor.familyGroupId && m.phoneHash === pHash && m.status !== 'revoked'
       )
     ) {
-      return res.status(409).json({ error: 'This mobile number is already connected or invited in your family.' });
+      const what = contact.type === 'email' ? 'email address' : 'mobile number';
+      return res.status(409).json({ error: `This ${what} is already connected or invited in your family.` });
     }
     if (!allowSmsToPhone(pHash) || !allowInvitation(actor.userId)) {
       return res.status(429).json({ error: 'Too many invitations sent. Please try again later.' });
@@ -946,9 +995,10 @@ export function createFamilyRouter() {
       ownerUserId: actor.userId,
       name: parsed.data.name.trim(),
       relationship: parsed.data.relationship.trim(),
+      contactType: contact.type,
       phoneHash: pHash,
-      phoneMasked: maskPhone(phoneE164),
-      phoneEncrypted: encryptSensitive(phoneE164),
+      phoneMasked: contact.masked,
+      phoneEncrypted: encryptSensitive(contact.value),
       role: parsed.data.role,
       status: 'invited',
       inviteCode,
@@ -965,22 +1015,23 @@ export function createFamilyRouter() {
 
     // Cryptographically random 6-digit OTP hashed with scrypt + salt
     const otpPlain = String(crypto.randomInt(100000, 1000000));
-    const { hash: codeHash, salt: codeSalt } = await hashPassword(otpPlain);
-    const challenge: FamilyOtpChallenge = {
-      id: makeId('fotp'),
-      memberId,
-      phoneHash: pHash,
-      codeHash,
-      codeSalt,
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-      attempts: 0,
-      maxAttempts: 5,
-      used: false,
-      createdAt: now,
-    };
-
     store.familyMembers.unshift(member);
-    store.familyOtpChallenges.unshift(challenge);
+    if (contact.type === 'phone') {
+      const { hash: codeHash, salt: codeSalt } = await hashPassword(otpPlain);
+      const challenge: FamilyOtpChallenge = {
+        id: makeId('fotp'),
+        memberId,
+        phoneHash: pHash,
+        codeHash,
+        codeSalt,
+        expiresAt: new Date(Date.now() + CODE_MS).toISOString(),
+        attempts: 0,
+        maxAttempts: MAX_CODE_ATTEMPTS,
+        used: false,
+        createdAt: now,
+      };
+      store.familyOtpChallenges.unshift(challenge);
+    }
 
     const delivery: FamilyNotificationDelivery = {
       id: makeId('fdel'),
@@ -1012,13 +1063,25 @@ export function createFamilyRouter() {
     await store.save();
 
     // Sent only after the invitation is saved, so that a saved code always matches the one received
-    const smsResult = await deliverOtp(
-      phoneE164,
-      `Svayu Family Care Invite: Code ${inviteCode}, OTP ${otpPlain} (valid 10 mins). Accept only if you know the sender.`
-    );
-    const smsSent = smsResult.sent;
-    if (smsSent) {
-      Object.assign(delivery, { channel: 'sms_webhook', status: 'delivered', deliveredAt: new Date().toISOString() });
+    let smsSent = false;
+    let smsError: string | undefined;
+    let emailSent = false;
+    if (contact.type === 'email') {
+      emailSent = (await sendInvitation(contact.value, actor.name)) === 'sent';
+    } else {
+      const smsResult = await deliverOtp(
+        contact.value,
+        `Svayu Family Care Invite: Code ${inviteCode}, OTP ${otpPlain} (valid ${CODE_MS / 60_000} mins). Accept only if you know the sender.`
+      );
+      smsSent = smsResult.sent;
+      smsError = smsResult.sent ? undefined : smsResult.error;
+    }
+    if (smsSent || emailSent) {
+      Object.assign(delivery, {
+        channel: emailSent ? 'email' : 'sms_webhook',
+        status: 'delivered',
+        deliveredAt: new Date().toISOString(),
+      });
       await store.save().catch((err) => logger.error('invite_status_not_saved', errorFields(err)));
     }
 
@@ -1027,36 +1090,75 @@ export function createFamilyRouter() {
         id: member.id,
         name: member.name,
         relationship: member.relationship,
+        contactType: contact.type,
         phoneMasked: member.phoneMasked,
         role: member.role,
         status: member.status,
         inviteCode: member.inviteCode,
       },
       smsSent,
-      smsError: smsResult.sent ? undefined : smsResult.error,
-      expiresInMinutes: 10,
+      smsError,
+      emailSent,
+      expiresInMinutes: CODE_MS / 60_000,
     });
   }));
 
+  // Send the invitation email once more, for example after it failed
+  router.post('/members/:id/resend-invite', route(async (req, res) => {
+    const actor = actorOf(req);
+    if (actor.role !== 'owner') return res.status(403).json({ error: 'Only the family owner can send invitations.' });
+    const [member] = await findRecords('familyMembers', { _id: req.params.id, familyGroupId: actor.familyGroupId });
+    if (!member) return res.status(404).json({ error: 'Family member not found.' });
+    if (member.status !== 'invited' || member.contactType !== 'email') {
+      return res.status(409).json({ error: 'There is no open email invitation for this person.' });
+    }
+    await checkEmailAvailable('Email is not set up on the server, so invitations cannot be sent.');
+    if (!allowSms(`invite:${member.id}`, 1, COOLDOWN_MS)) {
+      return res.status(429).json({ error: 'Please wait a minute before sending it again.' });
+    }
+    if (!allowSmsToPhone(member.phoneHash) || !allowInvitation(actor.userId)) {
+      return res.status(429).json({ error: 'Too many invitations sent. Please try again later.' });
+    }
+    if ((await sendInvitation(decryptSensitive(member.phoneEncrypted), actor.name)) !== 'sent') {
+      return res.status(502).json({ error: 'The invitation could not be sent. Please try again in a few minutes.' });
+    }
+    res.json({ ok: true });
+  }, { retry: false }));
+
   // Resend OTP for an existing invited/active member (for login on their own phone)
   router.post('/otp/send', otpLimit, route(async (req, res) => {
-    const schema = z.object({ phone: z.string().min(8).max(20) });
+    const schema = z.object(contactFields).refine(oneContact);
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Enter a valid mobile number.' });
+    if (!parsed.success) return res.status(400).json({ error: 'Enter a valid email address.' });
 
-    if (!isSmsConfigured() && !otpConsoleLogEnabled()) {
+    const contact = contactOf(parsed.data);
+    const byEmail = contact.type === 'email';
+    if (byEmail) {
+      await checkEmailAvailable('Email is not set up on the server, so codes cannot be sent.');
+    } else if (!isSmsConfigured() && !otpConsoleLogEnabled()) {
       return res.status(503).json({ error: 'SMS is not set up on the server, so codes cannot be sent.' });
     }
 
-    const phoneE164 = normalizePhone(parsed.data.phone);
-    const pHash = hashPhone(phoneE164);
-    if (!allowSmsToPhone(pHash)) {
-      return res.status(429).json({ error: 'Too many codes requested for this number. Try again in an hour.' });
+    const pHash = contact.hash;
+    if (!allowCodeNow(pHash)) {
+      return res.status(429).json({ error: 'Please wait a minute before asking for another code.', retryAfter: COOLDOWN_MS / 1000 });
     }
-    // Same answer whether or not the number was invited, so this route reveals nothing about members
-    const accepted = { ok: true, message: 'If this number has been invited, a code is on its way by SMS.' };
+    if (!allowSmsToPhone(pHash)) {
+      const what = byEmail ? 'address' : 'number';
+      return res.status(429).json({ error: `Too many codes requested for this ${what}. Try again in an hour.` });
+    }
+    // Same answer whether or not the person was invited, so this route reveals nothing about members
+    const accepted = {
+      ok: true,
+      message: byEmail
+        ? 'If this email address has been invited, a code is on its way. Check your spam folder too.'
+        : 'If this number has been invited, a code is on its way by SMS.',
+    };
     const [member] = await findMembersByPhone(pHash);
-    if (!member) return res.json(accepted);
+    if (!member) {
+      await hashPassword(pHash); // Takes as long as making a real code, so timing shows nothing either
+      return res.json(accepted);
+    }
     const store = await load({ familyOtpChallenges: { where: { memberId: member.id, used: false } } });
 
     // Invalidate older unused OTPs for this member
@@ -1070,9 +1172,9 @@ export function createFamilyRouter() {
       phoneHash: pHash,
       codeHash,
       codeSalt,
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + CODE_MS).toISOString(),
       attempts: 0,
-      maxAttempts: 5,
+      maxAttempts: MAX_CODE_ATTEMPTS,
       used: false,
       createdAt: new Date().toISOString(),
     });
@@ -1080,9 +1182,14 @@ export function createFamilyRouter() {
     await store.save();
     res.json(accepted);
 
+    if (byEmail) {
+      // The answer has gone out already, because waiting for this would show who is a member. sendEmail logs a failure
+      await sendEmail(contact.value, familyCodeEmail(otpPlain, CODE_MS), `[Svayu dev OTP] Svayu OTP: ${otpPlain}`);
+      return;
+    }
     const smsResult = await deliverOtp(
-      phoneE164,
-      `Svayu OTP: ${otpPlain}. Valid for 10 minutes. Do not share with anyone.`
+      contact.value,
+      `Svayu OTP: ${otpPlain}. Valid for ${CODE_MS / 60_000} minutes. Do not share with anyone.`
     );
     if (!smsResult.sent) logger.error('otp_sms_failed');
   }));
@@ -1090,7 +1197,7 @@ export function createFamilyRouter() {
   // Verify OTP, issue individual family session token (never Owner token!)
   router.post('/otp/verify', otpLimit, route(async (req, res) => {
     const schema = z.object({
-      phone: z.string().min(8).max(20),
+      ...contactFields,
       otp: z.string().length(6).regex(/^\d{6}$/),
       deviceLabel: z.string().min(2).max(80).optional(),
       platform: z.enum(['android', 'ios', 'web']).optional(),
@@ -1102,12 +1209,12 @@ export function createFamilyRouter() {
           missedDoseAlertsToCaregivers: z.boolean(),
         })
         .optional(),
-    });
+    }).refine(oneContact);
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Enter your mobile number and 6-digit OTP.' });
+    if (!parsed.success) return res.status(400).json({ error: 'Enter your email address and 6-digit code.' });
 
-    // One phone can be invited by several families, so the code decides which membership it opens
-    const open = await findMembersByPhone(hashPhone(normalizePhone(parsed.data.phone)));
+    // One person can be invited by several families, so the code decides which membership it opens
+    const open = await findMembersByPhone(contactOf(parsed.data).hash);
     const tries = await load({
       familyOtpChallenges: { where: { memberId: { $in: open.map((m) => m.id) }, used: false } },
     });

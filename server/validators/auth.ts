@@ -25,13 +25,22 @@ export const registerAccountSchema = z
     password: newPassword,
     role: z.enum(['patient', 'doctor']).default('patient'),
     registrationNumber: z.string().trim().max(60).optional(),
+    specialization: z.string().trim().max(80).optional(),
   })
   .refine((a) => a.password.toLowerCase() !== a.email.toLowerCase(), {
     path: ['password'],
     message: 'Your password must not be your email address.',
   });
 
-export const signInSchema = z.object({ email, password: z.string().min(1).max(128) });
+const registration = { email, registrationId: z.string().min(20).max(100) };
+export const resendRegistrationSchema = z.object(registration);
+export const finishRegistrationSchema = z.object({ ...registration, code: z.string().trim().regex(/^\d{6}$/) });
+
+export const signInSchema = z.object({
+  email,
+  password: z.string().min(1).max(128),
+  code: z.string().trim().max(20).optional(), // Only with two-step sign-in
+});
 
 export const forgotPasswordSchema = z.object({ email });
 

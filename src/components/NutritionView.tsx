@@ -190,7 +190,7 @@ export function NutritionView({
 
   // Personal Diet Creator + Multi-Disease state
   const [age, setAge] = useState<number>(profile.age || 35);
-  const [sex, setSex] = useState<string>(profile.sex || 'Male');
+  const [sex, setSex] = useState<string>({ male: 'Male', female: 'Female', other: 'Other' }[profile.sex as string] ?? 'Not given');
   const [heightCm, setHeightCm] = useState<string>(profile.heightCm ? String(profile.heightCm) : '168');
   const [weightKg, setWeightKg] = useState<string>(profile.weightKg ? String(profile.weightKg) : '68');
   const [goal, setGoal] = useState('Weight maintenance');
@@ -744,6 +744,7 @@ export function NutritionView({
                     <option>Male</option>
                     <option>Female</option>
                     <option>Other</option>
+                    <option>Not given</option>
                   </select>
                 </label>
                 <label className="text-xs text-[#4b6353] block">

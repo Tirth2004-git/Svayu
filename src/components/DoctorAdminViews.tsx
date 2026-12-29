@@ -11,16 +11,18 @@ import {
   signOutDoctor,
   setDoctorToken,
 } from '../lib/api';
-import type { AuditLog, DoctorSummaryRecord, HospitalRecord, MedicalReport, MedicineItem, VitalRecord } from '../types';
+import type { AuditLog, DoctorPermissions, DoctorSummaryRecord, HospitalRecord, MedicalReport, MedicineItem, PatientProfile, VitalRecord } from '../types';
 import { OriginalFileButton } from './OriginalFileButton';
 import { AdminDoctorsPanel } from './AdminDoctorsPanel';
+import { aboutPerson } from '../lib/person';
 import { SignInView } from './SignInView';
 
 interface DoctorPatientRecord {
-  profile: { fullName: string; age: number; sex: string; district: string; allergies: string[]; existingConditions: string[] };
+  profile: Pick<PatientProfile, 'fullName' | 'age' | 'sex' | 'district' | 'allergies' | 'existingConditions'>;
   vitals: VitalRecord[];
   reports: MedicalReport[];
   reportsWithheld: boolean;
+  allowed: DoctorPermissions;
   medicines: MedicineItem[];
   summaries: DoctorSummaryRecord[];
   auditLogs: AuditLog[];
@@ -124,6 +126,8 @@ export function DoctorView() {
     }
   };
 
+  const notShared = Object.entries(data?.allowed ?? {}).flatMap(([kind, allowed]) => (allowed ? [] : [kind]));
+
   if (!signedIn) {
     return (
       <div className="space-y-4">
@@ -200,13 +204,13 @@ export function DoctorView() {
               <h2 className="text-base font-semibold text-[#0e3a20]">{data.profile.fullName}</h2>
             </div>
             <p className="text-sm text-[#4b6353]">
-              Age {data.profile.age} · {data.profile.sex} · {data.profile.district} · Allergies:{' '}
+              {aboutPerson(data.profile)} · Allergies:{' '}
               {data.profile.allergies.join(', ') || 'None listed'} · Conditions:{' '}
               {data.profile.existingConditions.join(', ') || 'None listed'}
             </p>
-            {data.reportsWithheld && (
+            {notShared.length > 0 && (
               <p className="text-sm text-amber-900">
-                Reports and visit summaries are withheld because the patient has not agreed to share them.
+                Not shared by this patient: {notShared.join(', ')}. There may be records you cannot see here.
               </p>
             )}
           </section>

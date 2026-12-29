@@ -78,7 +78,7 @@ Withdrawing consent works from the next request. Removing a member also closes t
 
 `GET /api/family/stream` accepts `?ticket=` and no longer `?token=`.
 
-New settings: `EMAIL_PROVIDER_URL`, `EMAIL_API_KEY`, `EMAIL_FROM`. In production, the server refuses an `ADMIN_PASSCODE`
+Email settings have changed since: see [EMAIL.md](EMAIL.md). In production, the server refuses an `ADMIN_PASSCODE`
 shorter than 12 characters.
 
 ## 6. Test results
@@ -108,10 +108,7 @@ The new tests are in `tests/authentication.test.ts`. The others are in `tests/ac
 ## 7. Still open
 
 - **Real-looking credentials are still in `.env.example` (S1).** Replace them before anything else.
-- **Email is not set up,** so "Forgot your password?" says recovery is unavailable. The service must accept
-  `{ from, to, subject, text }` with a bearer key, as Resend does. `APP_URL` must be the app's real address.
-- **SMS is not set up,** so family members cannot join.
-- **Email addresses are not confirmed** when an account is made.
+- **SMS is not set up.** Families use email instead, see [EMAIL.md](EMAIL.md).
 - **One admin passcode is shared** (S9), so the log cannot show who acted.
 - **Doctor access and report sharing start switched on** for new patients (S7). A doctor still sees nothing until the
   patient adds them.

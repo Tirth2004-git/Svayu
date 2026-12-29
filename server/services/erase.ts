@@ -1,6 +1,7 @@
 import type { ClientSession } from 'mongoose';
 import { findRecords, inTransaction, load, type RecordKey, RECORDS } from '../repositories/records.ts';
 import { addAuditLog } from './audit.ts';
+import { forgetSessions } from './sessions.ts';
 import { deleteQueuedFiles, forgetUploads } from './uploads.ts';
 
 // Public reference data, plus collections that need more than a simple delete (see below)
@@ -17,6 +18,7 @@ export async function erasePatientData(patientId: string): Promise<void> {
   await inTransaction((session) => sweep(patientId, session));
   // Again, for anything another request was still writing during the first pass
   await sweep(patientId);
+  await forgetSessions(patientId);
 
   const store = await load({}, ['auditLogs']);
   addAuditLog(store, 'patient', 'Patient', 'DATA_ERASURE', 'erased-patient', 'Erased all data held for one patient');

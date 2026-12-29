@@ -6,6 +6,7 @@ import {
   Edit3,
   Lock,
   Pause,
+  Mail,
   Phone,
   Pill,
   Play,
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ApiError, apiFetch, canRetryLater, getAuthToken, getFamilyToken, setFamilyToken, signOutFamily } from '../lib/api';
 import { FAMILY_I18N } from '../lib/familyI18n';
+import { useCooldown } from '../lib/useCooldown';
 import { STATUS_TEXT } from '../lib/i18n';
 import {
   diagnoseNotificationPermission,
@@ -134,7 +136,7 @@ export function FamilyView({
   const [notice, setNotice] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'taken' | 'pending' | 'missed'>('all');
   const [snoozeOpenKey, setSnoozeOpenKey] = useState<string | null>(null);
-  const [smsWarning, setSmsWarning] = useState('');
+
   const [liveBanner, setLiveBanner] = useState<{
     title: string;
     body: string;
@@ -149,19 +151,18 @@ export function FamilyView({
   // Invite form
   const [invName, setInvName] = useState('');
   const [invRel, setInvRel] = useState('');
-  const [invPhone, setInvPhone] = useState('');
+  const [invEmail, setInvEmail] = useState('');
   const [invRole, setInvRole] = useState<Exclude<FamilyRole, 'owner'>>('family_member');
   const [invLang, setInvLang] = useState<Language>(language);
   const [invResult, setInvResult] = useState<{
     name: string;
-    inviteCode: string;
-    smsSent: boolean;
-    phone: string;
+    emailSent: boolean;
   } | null>(null);
   const [sendingInvite, setSendingInvite] = useState(false);
 
   // OTP Verify / Member Sign-In form
-  const [otpPhone, setOtpPhone] = useState('');
+  const [otpEmail, setOtpEmail] = useState('');
+  const codeCooldown = useCooldown();
   const [otpCode, setOtpCode] = useState('');
   const [deviceLabel, setDeviceLabel] = useState('');
   // What a person agrees to share when they accept the invitation
@@ -439,9 +440,8 @@ export function FamilyView({
     setNotice('');
     try {
       const res = await apiFetch<{
-        member: { name: string; inviteCode: string };
-        smsSent: boolean;
-        smsError?: string;
+        member: { name: string };
+        emailSent: boolean;
       }>(
         '/api/family/members/invite',
         {
@@ -449,7 +449,7 @@ export function FamilyView({
           body: JSON.stringify({
             name: invName.trim(),
             relationship: invRel.trim(),
-            phone: invPhone.trim(),
+            email: invEmail.trim(),
             role: invRole,
             language: invLang,
           }),
@@ -457,17 +457,13 @@ export function FamilyView({
         false,
         true
       );
-      setInvResult({ ...res.member, smsSent: res.smsSent, phone: invPhone.trim() });
-      setSmsWarning(res.smsError || '');
-      setOtpPhone(invPhone.trim());
+      setInvResult({ name: res.member.name, emailSent: res.emailSent });
+      setOtpEmail(invEmail.trim());
       setInvName('');
       setInvRel('');
-      setInvPhone('');
-      setNotice(
-        res.smsSent
-          ? `Invitation created for ${res.member.name}. The verification code was sent to their phone by SMS.`
-          : `Invitation created for ${res.member.name}, but the code could not be sent by SMS.`
-      );
+      setInvEmail('');
+      if (res.emailSent) setNotice(`The invitation for ${res.member.name} was emailed.`);
+      else setError(`${res.member.name} was added, but the invitation email was not confirmed as sent.`);
       loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to invite member');
@@ -476,17 +472,29 @@ export function FamilyView({
     }
   };
 
-  const handleRequestOtp = async () => {
-    if (!otpPhone.trim()) return;
+  const handleResendInvite = async (memberId: string) => {
     setError('');
-    setSmsWarning('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/family/members/${memberId}/resend-invite`, { method: 'POST', body: '{}' }, false, true);
+      setNotice('The invitation was emailed again.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the invitation');
+    }
+  };
+
+  const handleRequestOtp = async () => {
+    if (!otpEmail.trim()) return;
+    setError('');
     try {
       const res = await apiFetch<{ message: string }>(
         '/api/family/otp/send',
-        { method: 'POST', body: JSON.stringify({ phone: otpPhone.trim() }) }
+        { method: 'POST', body: JSON.stringify({ email: otpEmail.trim() }) }
       );
+      codeCooldown.start(60);
       setNotice(res.message);
     } catch (err) {
+      codeCooldown.startFrom(err);
       setError(err instanceof Error ? err.message : 'Could not send verification code');
     }
   };
@@ -502,7 +510,7 @@ export function FamilyView({
       }>('/api/family/otp/verify', {
         method: 'POST',
         body: JSON.stringify({
-          phone: otpPhone.trim(),
+          email: otpEmail.trim(),
           otp: otpCode.trim(),
           deviceLabel: deviceLabel.trim() || undefined,
           platform: 'android',
@@ -848,7 +856,7 @@ export function FamilyView({
 
       {signedOut && (
         <p className="text-sm text-[#4b6353]">
-          Invited by a family member? Verify your mobile number below. To manage your own family, sign in from Home first.
+          Invited by a family member? Verify your email address below. To manage your own family, sign in from Home first.
         </p>
       )}
 
@@ -957,8 +965,8 @@ export function FamilyView({
 
                     <div className="space-y-1 text-xs text-[#4b6353]">
                       <p className="flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5" />
-                        <span className="tabular-nums">{m.phoneMasked}</span>
+                        {m.contactType === 'email' ? <Mail className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
+                        <span className="tabular-nums break-all">{m.phoneMasked}</span>
                       </p>
                       <p className="flex items-center gap-1.5">
                         <Smartphone className="w-3.5 h-3.5" />
@@ -967,7 +975,7 @@ export function FamilyView({
                           {m.devices.some((d) => d.online) ? ' · Online' : ''}
                         </span>
                       </p>
-                      {m.inviteCode && (
+                      {m.inviteCode && m.contactType !== 'email' && (
                         <p className="text-[#0e3a20] font-semibold">
                           Invite Code: <span className="tabular-nums">{m.inviteCode}</span>
                         </p>
@@ -987,6 +995,15 @@ export function FamilyView({
                         >
                           {t.actions.testAlert}
                         </button>
+                        {m.status === 'invited' && m.contactType === 'email' && (
+                          <button
+                            type="button"
+                            onClick={() => handleResendInvite(m.id)}
+                            className="min-h-[40px] px-3 rounded-lg border border-[#dce6df] text-xs font-semibold text-[#15803d] cursor-pointer"
+                          >
+                            {t.actions.resendInvite}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleRevoke(m.id)}
@@ -1161,16 +1178,19 @@ export function FamilyView({
                 <div>
                   <h2 className="text-lg font-bold text-[#0e3a20]">Sign In on Family Member’s Phone</h2>
                   <p className="text-sm text-[#4b6353]">
-                    Enter your registered mobile number and verify OTP so this phone receives only your personal reminders.
+                    Enter the email address your family invited, ask for a code, and type it below. This phone then receives only your personal reminders.
                   </p>
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   required
-                  value={otpPhone}
-                  onChange={(e) => setOtpPhone(e.target.value)}
-                  placeholder={t.labels.mobile}
+                  type="email"
+                  autoComplete="email"
+                  value={otpEmail}
+                  onChange={(e) => setOtpEmail(e.target.value)}
+                  placeholder={t.labels.email}
+                  aria-label={t.labels.email}
                   className="min-h-[50px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base"
                 />
                 <input
@@ -1182,9 +1202,10 @@ export function FamilyView({
                 <button
                   type="button"
                   onClick={handleRequestOtp}
-                  className="min-h-[50px] px-4 rounded-xl border border-[#15803d] text-[#15803d] text-sm font-bold hover:bg-[#f0fdf4] cursor-pointer"
+                  disabled={codeCooldown.left > 0}
+                  className="min-h-[50px] px-4 rounded-xl border border-[#15803d] text-[#15803d] text-sm font-bold hover:bg-[#f0fdf4] disabled:opacity-50 cursor-pointer"
                 >
-                  Send OTP
+                  {t.actions.sendCode}{codeCooldown.left > 0 ? ` (${codeCooldown.left})` : ''}
                 </button>
               </div>
               <div className="flex flex-wrap gap-3 items-center">
@@ -1364,13 +1385,15 @@ export function FamilyView({
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-[#4b6353] mb-1">{t.labels.mobile}</label>
+                <label htmlFor="family-invite-email" className="block text-sm font-medium text-[#4b6353] mb-1">{t.labels.email}</label>
                 <input
+                  id="family-invite-email"
                   required
-                  value={invPhone}
-                  onChange={(e) => setInvPhone(e.target.value)}
-                  placeholder="+91 98765 43210"
-                  className="w-full min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base tabular-nums"
+                  type="email"
+                  value={invEmail}
+                  onChange={(e) => setInvEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  className="w-full min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1411,11 +1434,10 @@ export function FamilyView({
             {invResult && (
               <div className="rounded-xl bg-[#f0fdf4] border border-[#15803d]/30 p-4 space-y-1.5 text-sm text-[#0e3a20]">
                 <p className="font-bold">Invitation created for {invResult.name}</p>
-                <p>Invite Code: <strong className="tabular-nums">{invResult.inviteCode}</strong></p>
-                <p className={invResult.smsSent ? 'text-[#15803d]' : 'text-amber-900'}>
-                  {invResult.smsSent
-                    ? 'The 6-digit verification code was sent to their phone by SMS.'
-                    : 'The code was not sent. Once SMS is working on the server, use Resend to send a new one.'}
+                <p className={invResult.emailSent ? 'text-[#15803d]' : 'text-amber-900'}>
+                  {invResult.emailSent
+                    ? 'They got an email with a link. They open it and ask for their own 6-digit code to join.'
+                    : 'The email was not confirmed as sent. On the dashboard, choose "Send invitation again" in a minute.'}
                 </p>
               </div>
             )}
@@ -1423,27 +1445,30 @@ export function FamilyView({
 
           {/* Accept Invite & Verify OTP */}
           <form onSubmit={handleVerifyOtp} className="rounded-2xl bg-white border border-[#dce6df] p-6 space-y-4">
-            <h2 className="text-lg font-bold text-[#0e3a20]">Accept Invite & Verify Mobile OTP</h2>
+            <h2 className="text-lg font-bold text-[#0e3a20]">Accept Invite & Verify Email Code</h2>
             <p className="text-sm text-[#4b6353]">
-              The invited family member verifies their 6-digit OTP on their own phone to activate their account and choose consent permissions.
+              The invited family member does this on their own phone: they ask for a code by email, enter it, and choose what to share.
             </p>
             <div className="space-y-3">
               <div>
-                <label className="block text-sm font-medium text-[#4b6353] mb-1">{t.labels.mobile}</label>
+                <label htmlFor="family-code-email" className="block text-sm font-medium text-[#4b6353] mb-1">{t.labels.email}</label>
                 <div className="flex gap-2">
                   <input
+                    id="family-code-email"
                     required
-                    value={otpPhone}
-                    onChange={(e) => setOtpPhone(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    className="flex-1 min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base tabular-nums"
+                    type="email"
+                    value={otpEmail}
+                    onChange={(e) => setOtpEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className="flex-1 min-w-0 min-h-[48px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-4 text-base"
                   />
                   <button
                     type="button"
                     onClick={handleRequestOtp}
-                    className="min-h-[48px] px-4 rounded-xl border border-[#dce6df] bg-white text-xs font-bold text-[#15803d] cursor-pointer"
+                    disabled={codeCooldown.left > 0}
+                    className="min-h-[48px] px-4 rounded-xl border border-[#dce6df] bg-white text-xs font-bold text-[#15803d] disabled:opacity-50 cursor-pointer"
                   >
-                    Resend
+                    {t.actions.sendCode}{codeCooldown.left > 0 ? ` (${codeCooldown.left})` : ''}
                   </button>
                 </div>
               </div>

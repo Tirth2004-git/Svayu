@@ -6,6 +6,8 @@ import {
   adminTotalLimit,
   loginAccountLimit,
   loginAddressLimit,
+  otpLimit,
+  registerEmailLimit,
   registerLimit,
   resetAccountLimit,
   resetAddressLimit,
@@ -19,14 +21,18 @@ import {
 } from '../services/accounts.ts';
 import { adminStatus, claimAdmin, signInAdmin, signInTestAdmin } from '../services/adminAuth.ts';
 import { verifyToken } from '../services/auth.ts';
-import { endSession } from '../services/sessions.ts';
+import { finishRegistration, resendRegistrationCode, startRegistration } from '../services/registration.ts';
+import { deviceName, endSession } from '../services/sessions.ts';
 import { isTestAdminEmail, testAdminAvailable } from '../services/testAdmin.ts';
+import { emailRequired } from '../utils/email.ts';
 import { route } from '../utils/http.ts';
 import { errorFields, logger } from '../utils/logger.ts';
 import {
   claimAdminSchema,
+  finishRegistrationSchema,
   forgotPasswordSchema,
   registerAccountSchema,
+  resendRegistrationSchema,
   resetPasswordSchema,
   signInAdminSchema,
   signInSchema,
@@ -44,13 +50,37 @@ const passwordProblem = (error: { issues: Array<{ path: PropertyKey[]; message: 
 router.post(
   '/auth/register',
   registerLimit,
+  registerEmailLimit,
   route(async (req, res) => {
     const parsed = registerAccountSchema.safeParse(req.body);
     if (!parsed.success)
       return res.status(400).json({
         error: passwordProblem(parsed.error, 'Please provide valid name, email, and password (10+ characters).'),
       });
-    res.status(201).json(await registerAccount(parsed.data));
+    // No account exists, and nobody is signed in, until the code from the email was entered
+    if (emailRequired()) return res.status(202).json(await startRegistration(parsed.data));
+    res.status(201).json(await registerAccount(parsed.data, deviceName(req.headers['user-agent'])));
+  }),
+);
+
+router.post(
+  '/auth/register/resend',
+  registerLimit,
+  registerEmailLimit,
+  route(async (req, res) => {
+    const parsed = resendRegistrationSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Please start your registration again.' });
+    res.json(await resendRegistrationCode(parsed.data));
+  }),
+);
+
+router.post(
+  '/auth/register/verify',
+  otpLimit,
+  route(async (req, res) => {
+    const parsed = finishRegistrationSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Please enter the 6-digit code.' });
+    res.status(201).json(await finishRegistration(parsed.data, deviceName(req.headers['user-agent'])));
   }),
 );
 
@@ -63,7 +93,7 @@ router.post(
     if (!parsed.success) return res.status(400).json({ error: 'Email and password are required.' });
     const { email, password } = parsed.data;
     if (testAdminAvailable(req) && isTestAdminEmail(email)) return res.json(await signInTestAdmin(email, password));
-    res.json(await signIn(parsed.data));
+    res.json(await signIn(parsed.data, deviceName(req.headers['user-agent'])));
   }),
 );
 
@@ -88,7 +118,7 @@ router.post(
   route(async (req, res) => {
     const parsed = forgotPasswordSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Please enter your email address.' });
-    checkRecoveryAvailable();
+    await checkRecoveryAvailable();
     res.json({ ok: true, message: 'If this email has an account, a link to choose a new password is on its way.' });
     await sendResetLink(parsed.data.email).catch((err) => logger.error('reset_link_failed', errorFields(err)));
   }),

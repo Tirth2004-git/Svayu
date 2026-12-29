@@ -85,7 +85,7 @@ export function defaultProfile(patientId: string): PatientProfile {
     allergies: [],
     existingConditions: [],
     emergencyContactName: '',
-    emergencyContactPhone: '108',
+    emergencyContactPhone: '',
     doctorAccessConsent: true,
     shareReportsConsent: true,
     analyticsConsent: false,

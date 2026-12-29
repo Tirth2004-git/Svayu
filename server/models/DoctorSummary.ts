@@ -29,6 +29,7 @@ export const DoctorGrant = defineModel(
     patientId: patientRef,
     doctorUserId: { type: String, ref: 'User', required: true },
     createdAt: text,
+    permissions: { summaries: Boolean, reports: Boolean, vitals: Boolean, medicines: Boolean },
   },
   [[{ patientId: 1, doctorUserId: 1 }, { unique: true }], [{ doctorUserId: 1 }]],
 );

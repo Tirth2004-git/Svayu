@@ -5,6 +5,13 @@
 
 import { isCloudinaryConfigured } from './cloudinary/config.ts';
 
+/** Reads "Svayu <hello@example.com>" or a plain address. */
+export function parseSender(from: string): { name: string; email: string } | null {
+  const [, name, address] = /^"?([^"<>]*?)"?\s*<([^<>\s]+)>$/.exec(from.trim()) ?? ['', '', from.trim()];
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address)) return null;
+  return { name: name.trim() || 'Svayu', email: address };
+}
+
 /** Checked before the server starts. Messages name the setting and never repeat its value. */
 export function checkEnvironment(): { errors: string[]; warnings: string[] } {
   const value = (name: string) => process.env[name]?.trim() || '';
@@ -34,11 +41,27 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
     if (process.env.NODE_ENV === 'production') errors.push(note);
     else warnings.push(`${note} The server will not start with it in production.`);
   }
-  if (value('EMAIL_PROVIDER_URL') && !value('EMAIL_PROVIDER_URL').startsWith('https://')) {
-    errors.push('EMAIL_PROVIDER_URL must start with https://.');
-  }
-  if (!value('EMAIL_PROVIDER_URL') || !value('EMAIL_API_KEY') || !value('EMAIL_FROM') || !value('APP_URL')) {
-    warnings.push('EMAIL_PROVIDER_URL, EMAIL_API_KEY, EMAIL_FROM and APP_URL are not all set: forgotten passwords cannot be reset.');
+  if (!value('EMAIL_PROVIDER')) {
+    warnings.push('EMAIL_PROVIDER is not set: new accounts are not asked to verify their email address, and forgotten passwords cannot be reset.');
+  } else if (value('EMAIL_PROVIDER').toLowerCase() !== 'brevo') {
+    errors.push('EMAIL_PROVIDER must be brevo, or empty.');
+  } else {
+    const production = process.env.NODE_ENV === 'production';
+    const missing = ['BREVO_API_KEY', 'EMAIL_FROM', 'APP_URL'].filter((name) => !value(name));
+    if (missing.length > 0) {
+      const note = `${missing.join(', ')} missing: no email can be sent, so nobody can create an account.`;
+      (production ? errors : warnings).push(note);
+    }
+    if (value('BREVO_API_KEY').startsWith('xsmtpsib-')) {
+      const note = 'BREVO_API_KEY holds an SMTP key, which Brevo refuses here. Create an API key (it starts with xkeysib-) under SMTP & API, API keys.';
+      (production ? errors : warnings).push(note);
+    }
+    if (value('EMAIL_FROM') && !parseSender(value('EMAIL_FROM'))) {
+      errors.push('EMAIL_FROM must be an address, such as Svayu <hello@example.com>.');
+    }
+    if (production && value('APP_URL') && !value('APP_URL').startsWith('https://')) {
+      errors.push('APP_URL must start with https:// in production, because password reset links use it.');
+    }
   }
   if (value('TEST_ADMIN_EMAIL') || value('TEST_ADMIN_PASSWORD_HASH')) {
     warnings.push(

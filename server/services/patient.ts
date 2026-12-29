@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { checkAddress } from '../locations/index.ts';
 import { countRecords, findRecords, loadForPatient } from '../repositories/records.ts';
 import { PAGED, type pageOfRecordsSchema, type updateProfileSchema } from '../validators/patient.ts';
 import { addAuditLog } from './audit.ts';
-import { ensurePatientReminders, ensureProfile, REMINDER_SETTINGS } from './patientDefaults.ts';
+import { applyConsents, CONSENT_KEYS, HISTORY_ACTIONS } from './consents.ts';
+import { ensurePatientReminders, ensureProfile, neverEntered, refreshProfile, REMINDER_SETTINGS } from './patientDefaults.ts';
 
 // The dashboard shows the newest entries. Older ones stay stored, and /patient/records pages through them.
 const RECENT = 200;
@@ -47,7 +49,20 @@ export async function loadDashboard(patientId: string) {
 export async function updateProfile(patientId: string, input: z.infer<typeof updateProfileSchema>) {
   const store = await loadForPatient(patientId, ['patientProfiles'], ['auditLogs']);
   const profile = ensureProfile(store, patientId);
-  Object.assign(profile, input, { updatedAt: new Date().toISOString() });
+  const { address, ...fields } = input;
+  const consents = Object.fromEntries(CONSENT_KEYS.map((key) => [key, fields[key]]));
+  for (const key of CONSENT_KEYS) delete fields[key];
+  // Once anything is entered, the age and sex an earlier version filled in must not count as entered too
+  if (neverEntered(profile) && fields.dateOfBirth && !fields.sex) profile.sex = '';
+  if (fields.dateOfBirth === '' && profile.dateOfBirth) profile.age = 0;
+  Object.assign(profile, fields, { updatedAt: new Date().toISOString() });
+  if (address === null) delete profile.address;
+  else if (address) {
+    profile.address = await checkAddress(address);
+    profile.district = profile.address.district || profile.address.state;
+  }
+  applyConsents(store, profile, consents);
+  refreshProfile(profile);
   addAuditLog(
     store,
     'patient',
@@ -55,9 +70,16 @@ export async function updateProfile(patientId: string, input: z.infer<typeof upd
     'PROFILE_UPDATE',
     patientId,
     'Updated profile or consent preferences',
+    { actorId: patientId },
   );
   await store.save();
   return { profile };
+}
+
+/** Who was allowed what, and which doctors looked, newest first. */
+export async function privacyHistory(patientId: string) {
+  const logs = await findRecords('auditLogs', { target: patientId, action: { $in: HISTORY_ACTIONS } }, 200);
+  return { history: logs.map(({ id, timestamp, actorName, action, detail }) => ({ id, timestamp, actorName, action, detail })) };
 }
 
 export async function pageOfRecords(patientId: string, input: z.infer<typeof pageOfRecordsSchema>) {

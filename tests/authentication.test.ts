@@ -47,7 +47,7 @@ describe('accounts and sessions', () => {
 
   it('stores a salted hash with the current settings, and keeps personal details out of the token', async () => {
     const { token, email } = await app.registerPatient();
-    assert.deepEqual(Object.keys(claimsOf(token)).sort(), ['exp', 'role', 'sessionVersion', 'userId']);
+    assert.deepEqual(Object.keys(claimsOf(token)).sort(), ['exp', 'role', 'sessionId', 'sessionVersion', 'userId']);
     assert.ok(!JSON.stringify(claimsOf(token)).includes(email));
     const { users } = await rawDatabase(app.mongoUrl);
     assert.ok(users.every((u) => u.sealed && !u.passwordHash));

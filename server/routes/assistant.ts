@@ -7,6 +7,7 @@ import { asPromptText, EMERGENCY_GUIDE, findKnowledge, toSources } from '../know
 import { handleAiError } from '../services/aiErrors.ts';
 import { emergencyAnswer, finishAssessment, knownPerson, missingFacts } from '../services/assessment.ts';
 import { ensureProfile } from '../services/patientDefaults.ts';
+import { assistantRequestSchema } from '../validators/assistant.ts';
 import { route } from '../utils/http.ts';
 import { makeId } from '../utils/ids.ts';
 
@@ -17,22 +18,9 @@ router.post(
   '/ai/assistant',
   route(
     async (req, res) => {
-      const schema = z.object({
-        language: z.enum(['en', 'gu', 'hi']).default('en'),
-        message: z.string().min(1).max(2000),
-        bodyLocation: z.string().max(100).default('General'),
-        duration: z.string().max(100).default(''),
-        severity: z.enum(['mild', 'moderate', 'severe']).default('mild'),
-        associatedSymptoms: z.string().max(500).default(''),
-        age: z.number().int().min(0).max(120).optional(),
-        riskFactors: z.string().max(500).default(''),
-        history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(4000) })).default([]),
-        forceAnalysis: z.boolean().optional(),
-        imageBase64: z.string().max(10_000_000).optional(),
-        mimeType: z.string().max(80).optional(),
-      });
-      const parsed = schema.safeParse(req.body);
+      const parsed = assistantRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Please describe your symptom clearly.' });
+      const spoken = parsed.data.inputMode === 'voice';
 
       const patientId = getPatientId(req);
       const store = await loadForPatient(
@@ -74,13 +62,13 @@ router.post(
           patientId,
           date: record.createdAt,
           category: 'symptom',
-          title: `Emergency alert: ${parsed.data.bodyLocation}`,
+          title: ['Emergency alert', parsed.data.bodyLocation].filter(Boolean).join(': '),
           detail: parsed.data.message,
           source: 'AI Medical Assistant',
         });
         await store.save();
 
-        return res.json({ ...answer, sources: toSources([EMERGENCY_GUIDE]) });
+        return res.json({ ...answer, recordId: record.id, sources: toSources([EMERGENCY_GUIDE]) });
       }
 
       try {
@@ -109,7 +97,8 @@ router.post(
           missing: missingFacts(
             {
               age: person.age,
-              duration: parsed.data.duration,
+              // Whoever speaks says it in the message, where only the AI can tell whether it is missing
+              duration: spoken ? parsed.data.message : parsed.data.duration,
               history: profile.existingConditions,
               allergies: profile.allergies,
               medicines: activeMeds,
@@ -120,12 +109,19 @@ router.post(
           language: parsed.data.language,
         });
 
+        // A consultation is about what was described first. The button for guidance adds no words of the patient's own
+        const [described] = parsed.data.history.filter((h) => h.role === 'user').map((h) => h.text);
+        const symptoms = [described, described && parsed.data.forceAnalysis ? '' : parsed.data.message]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 2000);
+        let recordId: string | undefined;
         if (aiReply.stage === 'analysis' || aiReply.stage === 'emergency') {
           const record = {
             id: makeId('sym'),
             patientId,
             createdAt: new Date().toISOString(),
-            symptoms: parsed.data.message,
+            symptoms,
             bodyLocation: parsed.data.bodyLocation,
             duration: parsed.data.duration,
             severity: parsed.data.severity,
@@ -144,14 +140,15 @@ router.post(
             patientId,
             date: record.createdAt,
             category: 'symptom',
-            title: `${parsed.data.bodyLocation}: ${parsed.data.message.slice(0, 60)}`,
+            title: [parsed.data.bodyLocation, symptoms.slice(0, 60)].filter(Boolean).join(': '),
             detail: `Suggested specialist: ${aiReply.recommendedSpecialist}`,
             source: 'AI Medical Assistant',
           });
           await store.save();
+          recordId = record.id;
         }
 
-        res.json({ ...aiReply, sources: aiReply.stage === 'followup' ? [] : toSources(knowledge) });
+        res.json({ ...aiReply, recordId, sources: aiReply.stage === 'followup' ? [] : toSources(knowledge) });
       } catch (err) {
         handleAiError(res, err);
       }

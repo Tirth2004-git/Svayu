@@ -33,6 +33,7 @@ export const FamilyMember = defineModel(
     linkedUserId: text,
     name: requiredText,
     relationship: text,
+    contactType: { type: String, enum: ['phone', 'email'] }, // For 'email', the phone fields hold the email address
     phoneHash: requiredText,
     phoneLookup: text,
     phoneMasked: text,

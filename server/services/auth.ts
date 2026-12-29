@@ -11,7 +11,7 @@ const scrypt = promisify(crypto.scrypt) as (
 /** Marks hashes made with the current, slower settings. Hashes without it are older and still accepted. */
 const CURRENT = 'v2:';
 const COST = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
-const SESSION_MS = 24 * 60 * 60 * 1000;
+export const SESSION_MS = 24 * 60 * 60 * 1000;
 
 export interface SessionClaims {
   userId: string;
@@ -20,6 +20,8 @@ export interface SessionClaims {
   sessionVersion: number;
   /** Admin only: which passcode the session was opened with. */
   passcodeMark?: string;
+  /** The entry in the list of signed-in devices. */
+  sessionId?: string;
   exp: number;
 }
 
@@ -87,6 +89,7 @@ export function verifyToken(token: string): SessionClaims | null {
       role: parsed.role as UserRole,
       sessionVersion: Number(parsed.sessionVersion ?? 0),
       passcodeMark: parsed.passcodeMark ? String(parsed.passcodeMark) : undefined,
+      sessionId: parsed.sessionId ? String(parsed.sessionId) : undefined,
       exp: Number(parsed.exp),
     };
   } catch {
@@ -95,7 +98,7 @@ export function verifyToken(token: string): SessionClaims | null {
 }
 
 // ---------- Password reset links ----------
-const RESET_MS = 30 * 60_000;
+export const RESET_MS = 30 * 60_000;
 
 /** Names the account's session version, which a reset raises. So one link works once. */
 export function signResetToken(userId: string, sessionVersion: number): string {

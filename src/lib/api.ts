@@ -76,7 +76,9 @@ export function signOutEverything() {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** Anything else the server said, such as that a code is needed. */
+    readonly details: Record<string, unknown> = {}
   ) {
     super(message);
   }
@@ -135,6 +137,14 @@ export async function apiFetch<T>(
   return requestJson<T>(path, options, activeToken);
 }
 
+/** A file of the signed-in patient, such as their photo or an export. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${authToken}` } });
+  if (res.ok) return res.blob();
+  const { error } = await res.json().catch(() => ({ error: '' }));
+  throw new ApiError(error || `Request failed (${res.status})`, res.status);
+}
+
 export function doctorFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   return requestJson<T>(path, options, doctorToken);
 }
@@ -161,7 +171,7 @@ async function requestJson<T>(path: string, options: RequestInit, activeToken: s
         ? String((json as { error: unknown }).error)
         : `Request failed (${res.status})`;
     if (res.status === 401 && activeToken && activeToken === authToken) onPatientSessionExpired?.();
-    throw new ApiError(errMsg, res.status);
+    throw new ApiError(errMsg, res.status, json as Record<string, unknown>);
   }
   return json as T;
 }

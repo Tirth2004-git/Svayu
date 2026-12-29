@@ -17,6 +17,12 @@ export async function startFakeCloudinary() {
         res.statusCode = 500;
         return res.end(JSON.stringify({ error: { message: 'down' } }));
       }
+      if (req.method === 'GET') {
+        // The newest file, as it was sent
+        const file = /name="file"[^]*?\r\n\r\n([^]*?)\r\n--/.exec(uploads.at(-1)?.body ?? '')?.[1] ?? '';
+        res.setHeader('Content-Type', 'application/octet-stream');
+        return res.end(Buffer.from(file, 'latin1'));
+      }
       if (req.url!.endsWith('/destroy')) {
         deleted.push(field('public_id'));
         return res.end(JSON.stringify({ result: 'ok' }));

@@ -335,8 +335,8 @@ router.post(
       try {
         const plan = await generateDietPlanAI({
           language: parsed.data.language,
-          age: parsed.data.age ?? profile.age,
-          sex: parsed.data.sex ?? profile.sex,
+          age: parsed.data.age ?? (profile.age || 'not given'),
+          sex: parsed.data.sex ?? (profile.sex || 'not given'),
           heightCm: parsed.data.heightCm ?? profile.heightCm,
           weightKg: parsed.data.weightKg ?? profile.weightKg,
           goal: parsed.data.goal,
