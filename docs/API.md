@@ -78,9 +78,12 @@ medicines, `strength`, `typicalDose` and `reminderTimes` are always empty, becau
 
 | Method | Address |
 | --- | --- |
-| GET | `/admin/overview`, `/admin/doctors`, `/admin/hospitals/sample-csv` |
+| GET | `/admin/overview`, `/admin/ai-health`, `/admin/doctors`, `/admin/hospitals/sample-csv`, `/admin/hospitals/export-csv`, `/admin/hospitals/:id` |
 | PATCH | `/admin/doctors/:id`, `/admin/hospitals/:id/verify` |
-| POST | `/admin/hospitals`, `/admin/hospitals/bulk-csv` |
+| POST | `/admin/hospitals`, `/admin/hospitals/bulk-csv`, `/admin/hospitals/bulk-csv/preview` (saves nothing) |
+| PUT | `/admin/hospitals/:id`: only the fields to change. `lat` and `lng` can be `null` |
+| DELETE | `/admin/hospitals/:id` |
+| DELETE | `/admin/hospitals/delete-all`: `{ confirmation: "DELETE ALL HOSPITALS", expectedCount }`. 409 when the directory no longer has that many |
 
 The admin sees totals, doctors, hospitals and admin actions, not patients' health records.
 

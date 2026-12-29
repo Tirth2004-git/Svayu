@@ -57,8 +57,8 @@ describe('database layer', () => {
 
   it('has one model for each collection, and every collection and index exists', async () => {
     const names = ALL_MODELS.map((m) => m.collection.name);
-    assert.equal(new Set(names).size, 40);
-    assert.equal(names.length, 40);
+    assert.equal(new Set(names).size, 41);
+    assert.equal(names.length, 41);
     const saved = (await mongoose.connection.db!.listCollections().toArray()).map((c) => c.name);
     for (const model of ALL_MODELS) {
       assert.ok(saved.includes(model.collection.name), model.collection.name);

@@ -1,5 +1,5 @@
-import { CheckCircle2, Download, FileSpreadsheet, Loader2, Lock, Plus, Shield, Stethoscope, Upload } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Download, FileSpreadsheet, Loader2, Lock, Plus, Stethoscope, Upload } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ApiError,
   apiFetch,
@@ -14,6 +14,9 @@ import {
 import type { AuditLog, DoctorPermissions, DoctorSummaryRecord, HospitalRecord, MedicalReport, MedicineItem, PatientProfile, VitalRecord } from '../types';
 import { OriginalFileButton } from './OriginalFileButton';
 import { AdminDoctorsPanel } from './AdminDoctorsPanel';
+import { CsvImportDialog, type CsvPreview, type CsvRequest } from './admin/CsvImportDialog';
+import { HospitalManager } from './admin/HospitalManager';
+import { type Notify, Toast } from './profile/ui';
 import { aboutPerson } from '../lib/person';
 import { SignInView } from './SignInView';
 
@@ -343,6 +346,10 @@ export function AdminView() {
   const [csvUpdateDuplicates, setCsvUpdateDuplicates] = useState(false);
   const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
   const [csvError, setCsvError] = useState('');
+  const [csvPending, setCsvPending] = useState<{ fileName: string; request: CsvRequest; preview: CsvPreview } | null>(null);
+  const [toast, setToast] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
+  const notify: Notify = (message, kind = 'success') => setToast({ message, kind });
+  const closeToast = useCallback(() => setToast(null), []);
 
   const problem = (err: unknown, fallback: string) => setError(err instanceof Error ? err.message : fallback);
 
@@ -405,19 +412,6 @@ export function AdminView() {
     }
   };
 
-  const setVerifyStatus = async (id: string, next: 'verified' | 'pending' | 'unverified') => {
-    setError('');
-    try {
-      await apiFetch(`/api/admin/hospitals/${id}/verify`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: next }),
-      }, true);
-      await fetchOverview();
-    } catch (err) {
-      problem(err, 'Could not change this hospital');
-    }
-  };
-
   const addHospital = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -442,6 +436,7 @@ export function AdminView() {
     }
   };
 
+  /** Only reads the file and says what would happen. */
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -450,24 +445,27 @@ export function AdminView() {
     setCsvError('');
     setCsvResult(null);
     try {
-      const csvText = await file.text();
-      const res = await apiFetch<CsvImportResult>(
-        '/api/admin/hospitals/bulk-csv',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            csvText,
-            defaultVerificationStatus: csvDefaultStatus,
-            updateDuplicates: csvUpdateDuplicates,
-          }),
-        },
-        true
-      );
+      const request = { csvText: await file.text(), defaultVerificationStatus: csvDefaultStatus, updateDuplicates: csvUpdateDuplicates };
+      const preview = await apiFetch<CsvPreview>('/api/admin/hospitals/bulk-csv/preview', { method: 'POST', body: JSON.stringify(request) }, true);
+      setCsvPending({ fileName: file.name, request, preview });
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : 'Could not read the CSV file.');
+    } finally {
+      setCsvUploading(false);
+    }
+  };
+
+  const importCsv = async (request: CsvRequest) => {
+    setCsvUploading(true);
+    try {
+      const res = await apiFetch<CsvImportResult>('/api/admin/hospitals/bulk-csv', { method: 'POST', body: JSON.stringify(request) }, true);
       setCsvResult(res);
+      notify(`Import finished: ${res.addedCount} added, ${res.updatedCount} updated.`);
       await fetchOverview();
     } catch (err) {
       setCsvError(err instanceof Error ? err.message : 'Could not import CSV file.');
     } finally {
+      setCsvPending(null);
       setCsvUploading(false);
     }
   };
@@ -566,7 +564,7 @@ export function AdminView() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0e3a20]">Admin Verification Console</h1>
           <p className="text-sm text-[#4b6353]">
-            Aggregate system counts and hospital verification only — private patient notes and lab files remain isolated.
+            Aggregate system counts and hospital management only — private patient notes and lab files remain isolated.
           </p>
         </div>
         <button
@@ -671,7 +669,7 @@ export function AdminView() {
 
           <label className="min-h-[42px] px-5 rounded-xl bg-[#15803d] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer hover:bg-[#116932]">
             {csvUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            <span>{csvUploading ? 'Importing CSV...' : 'Upload CSV File'}</span>
+            <span>{csvUploading ? 'Working...' : 'Choose CSV File'}</span>
             <input
               type="file"
               accept=".csv,text/csv"
@@ -707,45 +705,19 @@ export function AdminView() {
         )}
       </section>
 
-      <section className="rounded-2xl bg-white border border-[#dce6df] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#dce6df] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Shield className="w-4 h-4 text-[#15803d]" />
-            <h2 className="text-base font-semibold text-[#0e3a20]">Hospital Verification Queue</h2>
-          </div>
-          <span className="text-xs text-[#4b6353] tabular-nums">{overview.hospitals.length} listings</span>
-        </div>
-        <div className="divide-y divide-[#dce6df] max-h-[520px] overflow-y-auto">
-          {overview.hospitals.map((h) => (
-            <div key={h.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-semibold text-[#112217]">{h.name}</p>
-                <p className="text-xs text-[#4b6353]">{h.district} · {h.type} · {h.phone} · {h.verificationStatus}</p>
-              </div>
-              <div className="flex gap-2">
-                {h.verificationStatus !== 'verified' && (
-                  <button
-                    type="button"
-                    onClick={() => setVerifyStatus(h.id, 'verified')}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#15803d] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Verify
-                  </button>
-                )}
-                {h.verificationStatus === 'verified' && (
-                  <button
-                    type="button"
-                    onClick={() => setVerifyStatus(h.id, 'pending')}
-                    className="min-h-[36px] px-3 rounded-lg border border-[#dce6df] text-xs font-medium cursor-pointer"
-                  >
-                    Mark Pending
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+      {csvPending && (
+        <CsvImportDialog
+          fileName={csvPending.fileName}
+          preview={csvPending.preview}
+          initialUpdate={csvPending.request.updateDuplicates}
+          busy={csvUploading}
+          onCancel={() => setCsvPending(null)}
+          onConfirm={(updateDuplicates) => importCsv({ ...csvPending.request, updateDuplicates })}
+        />
+      )}
+      <Toast toast={toast} closeLabel="Close message" onClose={closeToast} />
+
+      <HospitalManager hospitals={overview.hospitals} onChanged={fetchOverview} notify={notify} onExport={() => downloadCsv('export')} />
 
       {overview.auditLogs.length > 0 && (
         <section className="rounded-2xl bg-white border border-[#dce6df] p-5">

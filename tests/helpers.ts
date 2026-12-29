@@ -51,6 +51,10 @@ export interface FakeAi {
   requests: Array<{ model?: string }>;
   /** Object returned to the app as the model's JSON answer. */
   answer: unknown;
+  /** The API key of each request, in order. */
+  keys: string[];
+  /** Answers with something else than `answer`, such as an error. Returning nothing gives the usual answer. */
+  respond?: (key: string) => { status: number; body?: unknown; headers?: Record<string, string>; delayMs?: number } | 'hang_up' | undefined;
   close: () => Promise<void>;
 }
 
@@ -60,21 +64,27 @@ export async function startFakeAi(): Promise<FakeAi> {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
+      const key = String(req.headers['x-goog-api-key'] ?? '');
       fake.requests.push(JSON.parse(body || '{}'));
-      res.setHeader('Content-Type', 'application/json');
-      res.end(
-        JSON.stringify({
-          id: 'test-interaction',
-          status: 'completed',
-          steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(fake.answer) }] }],
-        }),
-      );
+      fake.keys.push(key);
+      const special = fake.respond?.(key);
+      if (special === 'hang_up') return req.socket.destroy();
+      const usual = {
+        id: 'test-interaction',
+        status: 'completed',
+        steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(fake.answer) }] }],
+      };
+      setTimeout(() => {
+        res.writeHead(special?.status ?? 200, { 'Content-Type': 'application/json', ...special?.headers });
+        res.end(JSON.stringify(special?.body ?? usual));
+      }, special?.delayMs ?? 0);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const fake: FakeAi = {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     requests: [],
+    keys: [],
     answer: {},
     close: () =>
       new Promise((resolve) => {

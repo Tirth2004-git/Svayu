@@ -4,6 +4,7 @@
  */
 
 import { isCloudinaryConfigured } from './cloudinary/config.ts';
+import { geminiKeys, geminiSettingErrors, TEXT_MODEL } from './gemini/config.ts';
 
 /** Reads "Svayu <hello@example.com>" or a plain address. */
 export function parseSender(from: string): { name: string; email: string } | null {
@@ -35,7 +36,10 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
   }
 
   if (!value('CLOUDINARY_URL')) warnings.push('CLOUDINARY_URL is not set: original report and prescription files are not stored.');
-  if (!value('GEMINI_API_KEY')) warnings.push('GEMINI_API_KEY is not set: AI features are switched off.');
+  errors.push(...geminiSettingErrors());
+  if (geminiKeys(TEXT_MODEL).length === 0) {
+    warnings.push('No Gemini key (GEMINI_API_KEY1 to GEMINI_API_KEY6) is set: AI features are switched off.');
+  }
   if (value('ADMIN_PASSCODE') && value('ADMIN_PASSCODE').length < 12) {
     const note = 'ADMIN_PASSCODE is shorter than 12 characters.';
     if (process.env.NODE_ENV === 'production') errors.push(note);

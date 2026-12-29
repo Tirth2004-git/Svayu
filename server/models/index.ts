@@ -1,3 +1,4 @@
+export { AiKeyState } from './AiKeyState.ts';
 export { AuditLog } from './AuditLog.ts';
 export { DoctorGrant, DoctorSummary } from './DoctorSummary.ts';
 export { FamilyDelivery, FamilyDevice, FamilyDoseLog, FamilyMedicine, FamilyMember } from './FamilyMember.ts';

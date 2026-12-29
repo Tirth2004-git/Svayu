@@ -146,7 +146,7 @@ export class AccountGoneError extends Error {
 
 // ---------- One record to and from MongoDB ----------
 let lastSeq = 0;
-function nextSeq(): number {
+export function nextSeq(): number {
   lastSeq = Math.max(lastSeq + 1, Date.now() * 1000);
   return lastSeq;
 }

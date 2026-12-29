@@ -66,7 +66,9 @@ host's log service, and set alerts for:
 | --- | --- |
 | `request_failed` | An unexpected error. `requestId` matches the `X-Request-Id` response header |
 | `database_disconnected` | MongoDB cannot be reached |
-| `ai_key_refused` | Gemini refused the key |
+| `ai_key_refused` | Gemini refused the key named in `key`, such as `KEY_2`. It is switched off and tried again after an hour or more |
+| `ai_limit_reached` | A quota or billing limit of the Google project. AI is paused for that model |
+| `ai_unavailable` | A patient got no AI answer. `reason` says why |
 | `upload_not_stored`, `file_deletion_failed` | Cloudinary problems. Failed deletions are tried again every 10 minutes |
 | `family_dispatcher_failed`, `push_dispatcher_failed` | Reminders are not going out |
 | `rate_limited` in large numbers | Possible password guessing or abuse |

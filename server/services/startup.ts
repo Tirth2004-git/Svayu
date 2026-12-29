@@ -6,6 +6,7 @@ import { INITIAL_FOOD_DATABASE, INITIAL_HOSPITALS, INITIAL_MEDICINE_REFERENCE } 
 import { logger } from '../utils/logger.ts';
 
 const CHECK_ID = 'encryption-check';
+const HOSPITALS_SEEDED = 'hospitals-seeded';
 
 /**
  * Stops a server that has a different HEALTH_DATA_ENCRYPTION_KEY from the one the data was saved with.
@@ -30,7 +31,11 @@ export async function checkEncryptionKey({ readOnly = false } = {}): Promise<voi
 
 /** Fills the public lists (foods, hospitals, medicine information) when a database has none yet. */
 export async function seedReferenceData(): Promise<void> {
-  await seed('hospitals', () => INITIAL_HOSPITALS);
+  // Once only: an admin may empty the hospital list, and a restart must not bring the samples back
+  if (!(await Setting.collection.findOne({ _id: HOSPITALS_SEEDED as never }))) {
+    await seed('hospitals', () => INITIAL_HOSPITALS);
+    await Setting.collection.updateOne({ _id: HOSPITALS_SEEDED as never }, { $setOnInsert: { value: 'yes' } }, { upsert: true });
+  }
   await seed('medicineReference', () => INITIAL_MEDICINE_REFERENCE);
   await seed('foodDatabase', () => mergeFoodDatabases(INITIAL_FOOD_DATABASE, loadIndianNutritionDataset()).merged);
 }
