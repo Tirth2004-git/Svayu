@@ -2,6 +2,7 @@ import { CheckCircle2, ClipboardList, Loader2, Printer } from 'lucide-react';
 import { useState } from 'react';
 import { apiFetch } from '../lib/api';
 import { T, STATUS_TEXT } from '../lib/i18n';
+import { aboutPerson } from '../lib/person';
 import type { DoctorSummaryRecord, Language, PatientProfile } from '../types';
 
 export function SummaryView({
@@ -93,7 +94,7 @@ export function SummaryView({
                 Svayu Doctor Visit Summary
               </h2>
               <p className="mt-1 text-sm text-[#4b6353]">
-                {profile.fullName || 'Patient'} · Age {profile.age} · {profile.sex} · {profile.district} · Generated{' '}
+                {profile.fullName || 'Patient'} · {aboutPerson(profile)} · Generated{' '}
                 {new Date(latest.createdAt).toLocaleDateString()}
               </p>
             </div>

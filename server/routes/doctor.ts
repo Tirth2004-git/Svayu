@@ -4,7 +4,9 @@ import { isCloudinaryConfigured } from '../cloudinary/config.ts';
 import { findRecords, load, loadForPatient } from '../repositories/records.ts';
 import { addAuditLog } from '../services/audit.ts';
 import { recordVital, vitalProblem, vitalSchema } from '../services/vitals.ts';
-import type { PatientProfile } from '../types.ts';
+import { allowedTo } from '../services/consents.ts';
+import { refreshProfile } from '../services/patientDefaults.ts';
+import type { DoctorPermissions, PatientProfile } from '../types.ts';
 import { HttpError, route } from '../utils/http.ts';
 
 const router = express.Router();
@@ -14,7 +16,7 @@ const byNewest = (a: { measuredAt: string }, b: { measuredAt: string }) =>
   new Date(b.measuredAt).getTime() - new Date(a.measuredAt).getTime();
 
 /** The patient's profile, but only while they both named this doctor and allow doctor access. */
-async function requireAccess(req: express.Request): Promise<PatientProfile> {
+async function requireAccess(req: express.Request): Promise<{ profile: PatientProfile; allowed: DoctorPermissions }> {
   const { patientId } = req.params;
   const [[grant], [profile]] = await Promise.all([
     findRecords('doctorGrants', { patientId, doctorUserId: req.account!.userId }),
@@ -31,7 +33,7 @@ async function requireAccess(req: express.Request): Promise<PatientProfile> {
     }
     throw new HttpError(403, 'This patient has not given you access to their record.');
   }
-  return profile;
+  return { profile: refreshProfile(profile), allowed: allowedTo(profile, grant) };
 }
 
 router.get(
@@ -51,7 +53,7 @@ router.get(
 router.get(
   '/doctor/patients/:patientId',
   route(async (req, res) => {
-    const profile = await requireAccess(req);
+    const { profile, allowed } = await requireAccess(req);
     const { patientId } = req.params;
     // Recorded before anything is shown, so there is no reading without a trace
     const audit = await loadForPatient(patientId, [], ['auditLogs']);
@@ -66,12 +68,11 @@ router.get(
     );
     await audit.save();
 
-    const shares = profile.shareReportsConsent;
     const [vitals, reports, medicines, summaries, auditLogs] = await Promise.all([
-      findRecords('vitals', { patientId }, 2000),
-      shares ? findRecords('medicalReports', { patientId }, 200) : [],
-      findRecords('medicines', { patientId }),
-      shares ? findRecords('doctorSummaries', { patientId, approvedByPatient: true }, 200) : [],
+      allowed.vitals ? findRecords('vitals', { patientId }, 2000) : [],
+      allowed.reports ? findRecords('medicalReports', { patientId }, 200) : [],
+      allowed.medicines ? findRecords('medicines', { patientId }) : [],
+      allowed.summaries ? findRecords('doctorSummaries', { patientId, approvedByPatient: true }, 200) : [],
       // Only this doctor's own visits: which other doctors a patient sees is the patient's business
       findRecords(
         'auditLogs',
@@ -93,7 +94,8 @@ router.get(
       },
       vitals: vitals.sort(byNewest),
       reports,
-      reportsWithheld: !shares,
+      reportsWithheld: !allowed.reports,
+      allowed, // What is left out was not shared, which is not the same as there being nothing
       medicines,
       summaries,
       auditLogs,
@@ -104,7 +106,8 @@ router.get(
 router.post(
   '/doctor/patients/:patientId/vitals',
   route(async (req, res) => {
-    await requireAccess(req);
+    const { allowed } = await requireAccess(req);
+    if (!allowed.vitals) throw new HttpError(403, 'This patient is not sharing vitals.');
     const parsed = vitalSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: vitalProblem(parsed.error) });
     const { patientId } = req.params;
@@ -124,8 +127,8 @@ router.post(
 router.get(
   '/doctor/patients/:patientId/reports/:reportId/file',
   route(async (req, res) => {
-    const profile = await requireAccess(req);
-    if (!profile.shareReportsConsent) throw new HttpError(403, 'This patient is not sharing reports.');
+    const { allowed } = await requireAccess(req);
+    if (!allowed.reports) throw new HttpError(403, 'This patient is not sharing reports.');
     if (!isCloudinaryConfigured()) throw new HttpError(503, 'File storage is not set up on the server yet.');
     const { patientId } = req.params;
     const [report] = await findRecords('medicalReports', { _id: req.params.reportId, patientId });
@@ -146,8 +149,8 @@ router.get(
 router.patch(
   '/doctor/patients/:patientId/reports/:reportId/review',
   route(async (req, res) => {
-    const profile = await requireAccess(req);
-    if (!profile.shareReportsConsent) throw new HttpError(403, 'This patient is not sharing reports.');
+    const { allowed } = await requireAccess(req);
+    if (!allowed.reports) throw new HttpError(403, 'This patient is not sharing reports.');
     const { patientId, reportId } = req.params;
     const store = await loadForPatient(patientId, [['medicalReports', { _id: reportId }]], ['auditLogs']);
     const [report] = store.medicalReports;
@@ -165,8 +168,8 @@ router.patch(
 router.patch(
   '/doctor/patients/:patientId/summaries/:summaryId/review',
   route(async (req, res) => {
-    const profile = await requireAccess(req);
-    if (!profile.shareReportsConsent) throw new HttpError(403, 'This patient is not sharing summaries.');
+    const { allowed } = await requireAccess(req);
+    if (!allowed.summaries) throw new HttpError(403, 'This patient is not sharing summaries.');
     const { patientId, summaryId } = req.params;
     const store = await loadForPatient(
       patientId,

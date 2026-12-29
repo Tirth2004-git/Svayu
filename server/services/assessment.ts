@@ -1,7 +1,7 @@
 import type { AssistantResponse } from '../ai.ts';
 import { diseaseNamed } from '../knowledge/library/index.ts';
 import type { Language, PatientProfile } from '../types.ts';
-import { defaultProfile } from './patientDefaults.ts';
+import { neverEntered } from './patientDefaults.ts';
 
 type Consultation = AssistantResponse['consultation']['when'];
 
@@ -35,14 +35,12 @@ const MISSING = {
   },
 } satisfies Record<string, Record<Language, string>>;
 
-/**
- * Age and sex, only when the patient gave them. A new profile starts with an age and a sex that nobody
- * entered, and those must not influence medical guidance.
- */
+/** Age and sex, only when the patient gave them. Anything else must not influence medical guidance. */
 export function knownPerson(profile: PatientProfile, age?: number): { age?: number; sex?: string } {
-  const untouched = defaultProfile(profile.id);
-  const entered = profile.age !== untouched.age || profile.sex !== untouched.sex;
-  return { age: age ?? (entered ? profile.age : undefined), sex: entered ? profile.sex : undefined };
+  if (neverEntered(profile)) return { age };
+  const ageKnown = Boolean(profile.dateOfBirth) || profile.age > 0;
+  const sexKnown = profile.sex !== '' && profile.sex !== 'prefer_not_to_say';
+  return { age: age ?? (ageKnown ? profile.age : undefined), sex: sexKnown ? profile.sex : undefined };
 }
 
 export function missingFacts(
@@ -61,7 +59,7 @@ export function missingFacts(
 const SOONEST_FIRST: Consultation[] = ['now', 'today', 'this_week', 'routine'];
 
 /** The AI may ask for an earlier visit than these rules do, but never for a later one. */
-function visitBy(answer: AssistantResponse, severity: string): Consultation {
+function visitBy(answer: AssistantResponse, severity?: string): Consultation {
   let latest: Consultation = 'routine';
   if (answer.possibleConditions.some((c) => c.urgency === 'soon')) latest = 'this_week';
   if (severity === 'severe' || answer.possibleConditions.some((c) => c.urgency === 'urgent')) latest = 'today';
@@ -73,7 +71,7 @@ function visitBy(answer: AssistantResponse, severity: string): Consultation {
 /** Adds what the server knows for certain to an answer from the AI. */
 export function finishAssessment(
   answer: AssistantResponse,
-  facts: { missing: string[]; severity: string; language: Language },
+  facts: { missing: string[]; severity?: string; language: Language },
 ) {
   return {
     ...answer,

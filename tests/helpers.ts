@@ -168,7 +168,10 @@ export async function startApp(
     );
     if (ready) break;
     if (child.exitCode !== null || Date.now() > deadline) {
-      await stop();
+      const portTaken = output.includes('EADDRINUSE');
+      await stop({ keepDatabase: portTaken });
+      // Another test took the free port first, so try again with a new one
+      if (portTaken) return startApp({ ...options, mongoUrl });
       throw new Error(`Server did not start:\n${output}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 100));

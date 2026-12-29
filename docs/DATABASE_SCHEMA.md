@@ -147,6 +147,7 @@ disagree with the first, and a patient could be reminded at the wrong time.
 | `possibleConditions` | Array of String | No | Sealed | Text from AI, shown as information only |
 | `recommendedSpecialist` | String | No | Sealed | Text from AI, shown as information only |
 | `isEmergency` | Boolean | No | Sealed | Set by the emergency check or the AI |
+| `helpful` | Boolean | No | Sealed | The patient's opinion of the answer. Absent until they give one |
 
 ### `timeline_events`
 

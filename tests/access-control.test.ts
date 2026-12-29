@@ -20,6 +20,8 @@ const PUBLIC = new Set([
   'POST /api/admin/claim',
   'POST /api/admin/login',
   'POST /api/auth/register',
+  'POST /api/auth/register/resend',
+  'POST /api/auth/register/verify',
   'POST /api/auth/login',
   'POST /api/auth/forgot-password',
   'POST /api/auth/reset-password',
@@ -265,7 +267,7 @@ test('a doctor needs admin approval, the patient’s grant and the patient’s c
   assert.equal((await call('GET', record, doctor.token)).status, 403);
   assert.equal((await call('POST', `${record}/vitals`, doctor.token, bp)).status, 403);
 
-  assert.equal((await call('POST', '/api/patient/doctors', alice.token, { email: 'drtest@example.test' })).status, 201);
+  assert.equal((await call('POST', '/api/patient/doctors', alice.token, { email: 'drtest@example.test', switchOnConsents: true })).status, 201);
   assert.equal((await call('GET', record, doctor.token)).status, 200);
   assert.equal((await call('GET', `/api/doctor/patients/${bob.id}`, doctor.token)).status, 403);
   const entry = await call('POST', `${record}/vitals`, doctor.token, bp);

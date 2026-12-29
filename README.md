@@ -49,10 +49,13 @@ CLOUDINARY_URL=""                  # Needed to keep original report and prescrip
 GEMINI_API_KEY=""                  # Needed for AI features
 GEMINI_TTS_API_KEY=""              # Optional; falls back to GEMINI_API_KEY
 ADMIN_PASSCODE=""                  # Needed to open the admin panel
-APP_URL="http://localhost:3000"
+APP_URL="http://localhost:3000"    # The app's own address. Links in emails use it; https:// in production
+EMAIL_PROVIDER="brevo"             # Registration codes, password resets and family invitations by email
+BREVO_API_KEY=""                   # A Brevo API key (xkeysib-...), not the SMTP key
+EMAIL_FROM=""                      # A sender verified in Brevo, such as Svayu <hello@example.com>
 ```
 
-Optional: `PORT` (default `3000`), `SMS_PROVIDER_URL`, `SMS_API_KEY`, `SMS_SENDER_ID` for family codes by SMS, and
+See [docs/EMAIL.md](docs/EMAIL.md) for email. Optional: `PORT` (default `3000`), `EMAIL_DAILY_LIMIT` (default `300`), and
 the `VAPID_*` keys in [docs/closed-app-reminders.md](docs/closed-app-reminders.md).
 
 If you have data in `data/clinexa-store.json`, move it before you start using the app. See

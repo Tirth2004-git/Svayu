@@ -11,7 +11,7 @@ interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -26,11 +26,32 @@ export function isSpeechRecognitionSupported(): boolean {
   );
 }
 
+/** Splits what was heard into the words the browser is sure of, and those it may still change. */
+export function readSpeechResults(results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>): {
+  final: string;
+  interim: string;
+} {
+  const finals: string[] = [];
+  let interim = '';
+  for (const result of Array.from(results)) {
+    const words = (result[0]?.transcript ?? '').trim();
+    if (!words) continue;
+    if (!result.isFinal) interim = `${interim} ${words}`.trim();
+    // Chrome on Android repeats the whole sentence so far in every new result
+    else if (finals.length > 0 && words.startsWith(finals[finals.length - 1])) finals[finals.length - 1] = words;
+    else finals.push(words);
+  }
+  return { final: finals.join(' '), interim };
+}
+
+/** With `onLive`, listening goes on through pauses until it is stopped, and reports the words as they come. */
 export function startVoiceCapture(
   language: Language,
   onTranscript: (text: string) => void,
   onDone: () => void,
-  onError: (msg: string) => void
+  /** `code` is the browser's own name for the problem, or 'unsupported' or 'failed'. */
+  onError: (msg: string, code: string) => void,
+  onLive?: (heard: { final: string; interim: string }) => void
 ): (() => void) | null {
   if (typeof window === 'undefined') return null;
   const Ctor = (
@@ -46,21 +67,27 @@ export function startVoiceCapture(
     ).webkitSpeechRecognition;
 
   if (!Ctor) {
-    onError('Voice typing is not supported in this browser. Please use Chrome on Android or type below.');
+    onError('Voice typing is not supported in this browser. Please use Chrome on Android or type below.', 'unsupported');
     return null;
   }
 
   try {
     const rec = new Ctor();
     rec.lang = LOCALE_MAP[language];
-    rec.continuous = false;
-    rec.interimResults = false;
+    rec.continuous = Boolean(onLive);
+    rec.interimResults = Boolean(onLive);
     rec.onresult = (event) => {
+      if (onLive) {
+        const heard = readSpeechResults(event.results);
+        onLive(heard);
+        if (heard.final) onTranscript(heard.final);
+        return;
+      }
       const text = event.results?.[0]?.[0]?.transcript || '';
       if (text) onTranscript(text);
     };
     rec.onerror = (event) => {
-      onError(event.error === 'not-allowed' ? 'Please allow microphone access.' : 'Could not hear clearly. Please try again.');
+      onError(event.error === 'not-allowed' ? 'Please allow microphone access.' : 'Could not hear clearly. Please try again.', event.error);
     };
     rec.onend = () => onDone();
     rec.start();
@@ -72,7 +99,7 @@ export function startVoiceCapture(
       }
     };
   } catch {
-    onError('Unable to start microphone.');
+    onError('Unable to start microphone.', 'failed');
     return null;
   }
 }

@@ -2,6 +2,7 @@ import { Lock } from 'lucide-react';
 import { useState } from 'react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types';
+import { ConfirmEmailForm, type PendingRegistration } from './ConfirmEmailForm';
 
 const INPUT_CLASS = 'w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm';
 
@@ -17,6 +18,9 @@ export function SignInView({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [registrationNumber, setRegistrationNumber] = useState('');
+  const [specialization, setSpecialization] = useState('');
+  const [code, setCode] = useState<string | null>(null); // null until the server asks for one
+  const [pending, setPending] = useState<PendingRegistration | null>(null); // Waits for the code from the email
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,17 +39,21 @@ export function SignInView({
         setNotice(sent.message);
         return;
       }
-      const res = await apiFetch<{ token: string; user: AuthUser }>(
+      const res = await apiFetch<
+        { token: string; user: AuthUser; twoFactorRequired?: boolean; verificationRequired?: boolean } & PendingRegistration
+      >(
         mode === 'login' ? '/api/auth/login' : '/api/auth/register',
         {
           method: 'POST',
           body: JSON.stringify(
             mode === 'login'
-              ? { email, password }
-              : { name, email, password, role, ...(role === 'doctor' ? { registrationNumber } : {}) }
+              ? { email, password, ...(code ? { code } : {}) }
+              : { name, email, password, role, ...(role === 'doctor' ? { registrationNumber, specialization } : {}) }
           ),
         }
       );
+      if (res.twoFactorRequired) return setCode('');
+      if (res.verificationRequired) return setPending(res);
       // An admin may use the main form as well. App.tsx opens the admin dashboard.
       const adminOnMainForm = res.user.role === 'admin' && role === 'patient';
       if (res.user.role !== role && !adminOnMainForm) {
@@ -85,6 +93,8 @@ export function SignInView({
             type="button"
             onClick={() => {
               setMode(m);
+              setCode(null);
+              setPending(null);
               setError('');
               setNotice('');
             }}
@@ -109,14 +119,18 @@ export function SignInView({
         </p>
       )}
 
-      <form onSubmit={submit} className="space-y-3">
+      {pending && <ConfirmEmailForm pending={pending} onConfirmed={onSignedIn} onBack={() => setPending(null)} />}
+      {!pending && <form onSubmit={submit} className="space-y-3">
         {mode === 'register' && (
           <input required minLength={2} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Full Name" aria-label="Full Name" className={INPUT_CLASS} />
         )}
         {mode === 'register' && role === 'doctor' && (
           <input required value={registrationNumber} onChange={(e) => setRegistrationNumber(e.target.value)} placeholder="Medical council registration number" aria-label="Medical council registration number" className={INPUT_CLASS} />
         )}
-        <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" aria-label="Email" className={INPUT_CLASS} />
+        {mode === 'register' && role === 'doctor' && (
+          <input maxLength={80} value={specialization} onChange={(e) => setSpecialization(e.target.value)} placeholder="Specialization, such as Cardiology (optional)" aria-label="Specialization (optional)" className={INPUT_CLASS} />
+        )}
+        <input required type="email" autoComplete="email" value={email} onChange={(e) => { setEmail(e.target.value); setCode(null); }} placeholder="Email" aria-label="Email" className={INPUT_CLASS} />
         {mode !== 'forgot' && <input
           required
           type="password"
@@ -128,6 +142,12 @@ export function SignInView({
           aria-label="Password"
           className={INPUT_CLASS}
         />}
+        {mode === 'login' && code !== null && (
+          <div>
+            <input required autoFocus autoComplete="one-time-code" maxLength={20} value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code from your authenticator app" aria-label="Code from your authenticator app" className={INPUT_CLASS} />
+            <p className="mt-1 text-xs text-[#4b6353]">Lost your phone? Enter one of your recovery codes.</p>
+          </div>
+        )}
         <button type="submit" disabled={busy} className="w-full min-h-[44px] rounded-xl bg-[#15803d] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer">
           {mode === 'login' ? 'Sign In' : mode === 'register' ? 'Create Account' : 'Email me a reset link'}
         </button>
@@ -143,7 +163,7 @@ export function SignInView({
             Forgot your password?
           </button>
         )}
-      </form>
+      </form>}
     </div>
   );
 }

@@ -1,22 +1,54 @@
 export type Language = 'en' | 'gu' | 'hi';
 export type UserRole = 'patient' | 'doctor' | 'admin';
 
+export interface PatientAddress {
+  countryCode: string;
+  country: string;
+  stateCode: string;
+  state: string;
+  districtCode: string;
+  district: string;
+  talukaCode: string;
+  taluka: string;
+  placeCode: string;
+  place: string;
+  pincode: string;
+  pincodeListed: boolean;
+  /** Set when the address was found through a post office. */
+  postOffice?: string;
+  line: string;
+}
+
 export interface PatientProfile {
   id: string;
   fullName: string;
+  /** YYYY-MM-DD. Without it, `age` is what an older version of the app asked for. */
+  dateOfBirth?: string;
   age: number;
-  sex: 'male' | 'female' | 'other';
+  sex: '' | 'male' | 'female' | 'other' | 'prefer_not_to_say';
   bloodGroup: string;
   district: string;
   phone: string;
+  alternativePhone?: string;
+  address?: PatientAddress;
   heightCm: number | null;
   weightKg: number | null;
   allergies: string[];
   existingConditions: string[];
   emergencyContactName: string;
+  emergencyContactRelationship?: '' | 'father' | 'mother' | 'brother' | 'sister' | 'spouse' | 'son' | 'daughter' | 'friend' | 'other';
   emergencyContactPhone: string;
+  emergencyContactPhone2?: string;
+  previousSurgeries?: string[];
+  medicalNotes?: string;
   doctorAccessConsent: boolean;
   shareReportsConsent: boolean;
+  // Missing in older profiles; see services/consents.ts
+  shareSummariesConsent?: boolean;
+  shareVitalsConsent?: boolean;
+  shareMedicinesConsent?: boolean;
+  /** When each switch was last changed. */
+  consentChangedAt?: Record<string, string>;
   analyticsConsent: boolean;
   language: Language;
   photoUploadId?: string;
@@ -28,15 +60,18 @@ export interface SymptomRecord {
   patientId: string;
   createdAt: string;
   symptoms: string;
+  /** Empty when the patient spoke, since nothing was selected then. */
   bodyLocation: string;
   duration: string;
-  severity: 'mild' | 'moderate' | 'severe';
+  severity?: 'mild' | 'moderate' | 'severe';
   associatedSymptoms: string;
   followUpAnswers: Array<{ question: string; answer: string }>;
   aiSummary: string;
   possibleConditions: string[];
   recommendedSpecialist: string;
   isEmergency: boolean;
+  /** Whether the patient found the answer helpful. Left out until they say. */
+  helpful?: boolean;
 }
 
 export interface LabTestRow {
@@ -494,6 +529,28 @@ export interface UserAccount {
   // Doctor accounts only
   doctorStatus?: 'pending' | 'approved' | 'rejected';
   registrationNumber?: string;
+  specialization?: string;
+  twoFactor?: TwoFactor;
+  /** When the person proved, with a code sent there, that the email address is theirs. */
+  emailVerifiedAt?: string;
+  emailCode?: { hash: string; salt: string; expiresAt: string; attempts: number; sentAt?: string };
+  /** When the last password reset email went out. */
+  resetSentAt?: string;
+}
+
+export interface TwoFactor {
+  secret: string;
+  recoveryHashes: string[];
+  /** Set once the first code was correct. Until then sign-in does not ask for one. */
+  enabledAt?: string;
+  lastStep?: number;
+}
+
+export interface DoctorPermissions {
+  summaries: boolean;
+  reports: boolean;
+  vitals: boolean;
+  medicines: boolean;
 }
 
 export interface DoctorGrant {
@@ -501,6 +558,7 @@ export interface DoctorGrant {
   patientId: string;
   doctorUserId: string;
   createdAt: string;
+  permissions?: DoctorPermissions;
 }
 
 export type FamilyRole = 'owner' | 'family_member' | 'caregiver';
@@ -520,6 +578,8 @@ export interface FamilyMember {
   linkedUserId?: string;
   name: string;
   relationship: string;
+  /** How this person receives codes. Absent means by phone. For 'email', the phone fields hold the email address. */
+  contactType?: 'phone' | 'email';
   phoneHash: string;
   phoneMasked: string;
   phoneEncrypted: string;
@@ -625,7 +685,7 @@ export interface FamilyNotificationDelivery {
   scheduledTime: string;
   date: string;
   kind: 'dose_reminder' | 'caregiver_missed_alert' | 'invitation';
-  channel: 'device_stream' | 'local_notification' | 'sms_webhook';
+  channel: 'device_stream' | 'local_notification' | 'sms_webhook' | 'email';
   status: FamilyNotificationStatus;
   deviceId?: string;
   createdAt: string;

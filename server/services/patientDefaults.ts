@@ -6,24 +6,30 @@ import type {
   StoreData,
   WaterReminderConfig,
 } from '../types.ts';
+import { dateInTimezone } from '../utils/time.ts';
+import { consentsOf } from './consents.ts';
 
+/** Nothing is assumed about a new patient, and nothing is shared until they choose to. */
 export function defaultProfile(patientId: string): PatientProfile {
   return {
     id: patientId,
     fullName: '',
-    age: 34,
-    sex: 'male',
+    age: 0,
+    sex: '',
     bloodGroup: '',
-    district: 'Ahmedabad',
+    district: '',
     phone: '',
     heightCm: null,
     weightKg: null,
     allergies: [],
     existingConditions: [],
     emergencyContactName: '',
-    emergencyContactPhone: '108',
-    doctorAccessConsent: true,
-    shareReportsConsent: true,
+    emergencyContactPhone: '',
+    doctorAccessConsent: false,
+    shareReportsConsent: false,
+    shareSummariesConsent: false,
+    shareVitalsConsent: false,
+    shareMedicinesConsent: false,
     analyticsConsent: false,
     language: 'en',
     updatedAt: new Date().toISOString(),
@@ -156,11 +162,29 @@ export function defaultNotificationPrefs(
 }
 
 // ---------- Filling in what a patient has not set yet ----------
+/** Whole years since the birthday, by the date in India. */
+export function ageOn(dateOfBirth: string, today = dateInTimezone('Asia/Kolkata')): number {
+  const years = Number(today.slice(0, 4)) - Number(dateOfBirth.slice(0, 4));
+  return today.slice(5) < dateOfBirth.slice(5) ? years - 1 : years;
+}
+
+/** Earlier versions gave everyone this age and sex, so together they mean that nobody entered them. */
+export const neverEntered = (profile: PatientProfile) =>
+  !profile.dateOfBirth && profile.age === 34 && profile.sex === 'male';
+
+/** Brings a stored profile up to date: today's age, and all five consent switches. */
+export function refreshProfile(profile: PatientProfile): PatientProfile {
+  if (profile.dateOfBirth) profile.age = ageOn(profile.dateOfBirth);
+  // Earlier versions filled in the ambulance number, which is nobody's personal contact
+  if (profile.emergencyContactPhone === '108') profile.emergencyContactPhone = '';
+  return Object.assign(profile, consentsOf(profile));
+}
+
 export function ensureProfile(store: Pick<StoreData, 'patientProfiles'>, patientId: string): PatientProfile {
   if (!store.patientProfiles[patientId]) {
     store.patientProfiles[patientId] = defaultProfile(patientId);
   }
-  return store.patientProfiles[patientId];
+  return refreshProfile(store.patientProfiles[patientId]);
 }
 
 /** Everything ensurePatientReminders needs to have been loaded. */

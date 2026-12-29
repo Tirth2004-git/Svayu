@@ -213,6 +213,11 @@ function csvCell(value: string): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
+/** A table for Excel or Google Sheets. The first character tells Excel that the text is UTF-8. */
+export function csvFile(header: string[], rows: Array<Array<string | number | undefined>>): string {
+  return `\uFEFF${[header, ...rows].map((row) => row.map((cell) => csvCell(String(cell ?? ''))).join(',')).join('\r\n')}\r\n`;
+}
+
 /** The same columns as the import, so an exported file can be edited and imported again. */
 export function hospitalsToCSV(hospitals: HospitalRecord[]): string {
   const rows = hospitals.map((h) =>

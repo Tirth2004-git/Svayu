@@ -1,23 +1,63 @@
 import { Check } from 'lucide-react';
 import type { Language } from '../types';
 
-const PARTS: Array<{
-  id: string;
-  labels: Record<Language, string>;
-  cx: number;
-  cy: number;
-  r: number;
-}> = [
-  { id: 'Head', labels: { en: 'Head', gu: 'માથું', hi: 'सिर' }, cx: 100, cy: 36, r: 19 },
-  { id: 'Neck / Throat', labels: { en: 'Throat', gu: 'ગળું', hi: 'गला' }, cx: 100, cy: 66, r: 13 },
-  { id: 'Chest', labels: { en: 'Chest', gu: 'છાતી', hi: 'सीना' }, cx: 100, cy: 104, r: 22 },
-  { id: 'Stomach', labels: { en: 'Stomach', gu: 'પેટ', hi: 'पेट' }, cx: 100, cy: 146, r: 21 },
-  { id: 'Arms', labels: { en: 'Arms', gu: 'હાથ', hi: 'हाथ' }, cx: 48, cy: 126, r: 16 },
-  { id: 'Back', labels: { en: 'Back', gu: 'કમર', hi: 'पीठ' }, cx: 152, cy: 126, r: 16 },
-  { id: 'Knees / Legs', labels: { en: 'Knee / Leg', gu: 'ઘૂંટણ / પગ', hi: 'घुटना / पैर' }, cx: 100, cy: 218, r: 22 },
-  { id: 'Full Body / Fever', labels: { en: 'Whole Body', gu: 'આખું શરીર', hi: 'पूरा शरीर' }, cx: 100, cy: 266, r: 15 },
+/** The ids are what the server and saved consultations use. */
+export const BODY_PARTS: Array<{ id: string; labels: Record<Language, string> }> = [
+  { id: 'Head', labels: { en: 'Head', gu: 'માથું', hi: 'सिर' } },
+  { id: 'Neck / Throat', labels: { en: 'Throat', gu: 'ગળું', hi: 'गला' } },
+  { id: 'Chest', labels: { en: 'Chest', gu: 'છાતી', hi: 'सीना' } },
+  { id: 'Stomach', labels: { en: 'Stomach', gu: 'પેટ', hi: 'पेट' } },
+  { id: 'Arms', labels: { en: 'Arms', gu: 'હાથ', hi: 'हाथ' } },
+  { id: 'Back', labels: { en: 'Back', gu: 'કમર', hi: 'पीठ' } },
+  { id: 'Knees / Legs', labels: { en: 'Knee / Leg', gu: 'ઘૂંટણ / પગ', hi: 'घुटना / पैर' } },
+  { id: 'Full Body / Fever', labels: { en: 'Whole Body', gu: 'આખું શરીર', hi: 'पूरा शरीर' } },
 ];
 
+const VIEW: Record<Language, { front: string; back: string }> = {
+  en: { front: 'Front', back: 'Back' },
+  gu: { front: 'આગળ', back: 'પાછળ' },
+  hi: { front: 'आगे', back: 'पीछे' },
+};
+
+const LIMBS = [
+  { id: 'Arms', d: 'M33 57 Q23 61 21 80 L15 128 Q14 139 20 140 Q27 140 28 130 L36 88 Z' },
+  { id: 'Knees / Legs', d: 'M39 142 Q50 147 58.5 146 L56 238 Q55 247 48 247 Q41 247 41 238 Z' },
+];
+const TORSO = {
+  front: [
+    { id: 'Chest', d: 'M36 55 Q60 47 84 55 L80 93 H40 Z' },
+    { id: 'Stomach', d: 'M40 95 H80 L82 138 Q60 146 38 138 Z' },
+  ],
+  back: [{ id: 'Back', d: 'M36 55 Q60 47 84 55 L80 94 L82 138 Q60 146 38 138 L40 94 Z' }],
+};
+
+function Figure({ side, selected, onSelect }: { side: 'front' | 'back'; selected: string; onSelect: (part: string) => void }) {
+  const zone = (id: string) => ({
+    onClick: () => onSelect(id),
+    className: `cursor-pointer transition-colors ${
+      selected === id || selected === 'Full Body / Fever'
+        ? 'fill-[#15803d] stroke-[#166534]'
+        : 'fill-[#dcfce7] stroke-[#86c79b] hover:fill-[#bbf7d0]'
+    }`,
+  });
+  return (
+    <svg viewBox="8 2 104 250" className="h-52 w-auto" strokeWidth={1.4} strokeLinejoin="round">
+      <rect x="52" y="37" width="16" height="16" rx="5" {...zone('Neck / Throat')} />
+      <ellipse cx="60" cy="23" rx="14" ry="17" {...zone('Head')} />
+      {LIMBS.map((limb) => (
+        <g key={limb.id} {...zone(limb.id)}>
+          <path d={limb.d} />
+          <path d={limb.d} transform="matrix(-1 0 0 1 120 0)" />
+        </g>
+      ))}
+      {TORSO[side].map((part) => (
+        <path key={part.id} d={part.d} {...zone(part.id)} />
+      ))}
+    </svg>
+  );
+}
+
+/** Choosing the selected part again clears it, since naming a body part is never required. */
 export function BodyDiagram({
   selected,
   onSelect,
@@ -27,64 +67,28 @@ export function BodyDiagram({
   onSelect: (part: string) => void;
   language: Language;
 }) {
+  const choose = (part: string) => onSelect(part === selected ? '' : part);
   return (
-    <div className="flex flex-col sm:flex-row items-center gap-5">
-      <div className="relative w-44 shrink-0 bg-[#f0fdf4] rounded-2xl p-3 border border-[#dce6df]">
-        <svg viewBox="0 0 200 288" className="w-full h-auto" aria-label="Interactive body diagram">
-          {/* Silhouette */}
-          <circle cx="100" cy="36" r="20" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="88" y="56" width="24" height="18" rx="6" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="66" y="74" width="68" height="96" rx="22" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="36" y="80" width="24" height="92" rx="12" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="140" y="80" width="24" height="92" rx="12" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="70" y="170" width="24" height="84" rx="12" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-          <rect x="106" y="170" width="24" height="84" rx="12" fill="#dcfce7" stroke="#15803d" strokeWidth="2" />
-
-          {/* Interactive zones */}
-          {PARTS.map((part) => {
-            const active = selected === part.id;
-            return (
-              <g
-                key={part.id}
-                role="button"
-                tabIndex={0}
-                aria-label={part.labels[language]}
-                onClick={() => onSelect(part.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelect(part.id);
-                  }
-                }}
-                className="cursor-pointer outline-none"
-              >
-                <circle
-                  cx={part.cx}
-                  cy={part.cy}
-                  r={part.r * 0.72}
-                  fill={active ? '#15803d' : '#ffffff'}
-                  fillOpacity={active ? 0.92 : 0.75}
-                  stroke="#15803d"
-                  strokeWidth={active ? 3 : 1.75}
-                />
-                {active && (
-                  <circle cx={part.cx} cy={part.cy} r={part.r * 0.25} fill="#ffffff" />
-                )}
-              </g>
-            );
-          })}
-        </svg>
+    <div className="space-y-3">
+      {/* The buttons below offer the same choices to keyboards and screen readers */}
+      <div aria-hidden="true" className="flex justify-evenly rounded-2xl border border-[#dce6df] bg-[#f6faf7] px-3 pt-3 pb-2">
+        {(['front', 'back'] as const).map((side) => (
+          <div key={side} className="flex flex-col items-center gap-1" data-figure={side}>
+            <Figure side={side} selected={selected} onSelect={choose} />
+            <span className="text-[11px] font-medium text-[#4b6353]">{VIEW[language][side]}</span>
+          </div>
+        ))}
       </div>
-
-      <div className="grid grid-cols-2 gap-2 w-full">
-        {PARTS.map((part) => {
+      <div className="grid grid-cols-2 gap-2">
+        {BODY_PARTS.map((part) => {
           const active = selected === part.id;
           return (
             <button
               key={part.id}
               type="button"
-              onClick={() => onSelect(part.id)}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-left text-sm font-medium border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+              aria-pressed={active}
+              onClick={() => choose(part.id)}
+              className={`min-h-[44px] px-3 rounded-xl text-left text-sm font-medium border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                 active
                   ? 'bg-[#15803d] text-white border-[#15803d]'
                   : 'bg-white text-[#112217] border-[#dce6df] hover:bg-[#f0fdf4]'

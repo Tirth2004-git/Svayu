@@ -20,6 +20,7 @@ export const SymptomRecord = defineModel(
     possibleConditions: [String],
     recommendedSpecialist: text,
     isEmergency: Boolean,
+    helpful: Boolean,
   },
   [[{ patientId: 1, createdAt: -1 }]],
 );

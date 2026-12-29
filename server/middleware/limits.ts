@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { emailRequired } from '../utils/email.ts';
 import { logger } from '../utils/logger.ts';
 
 const MINUTE = 60_000;
@@ -44,9 +45,30 @@ export const registerLimit = limit(
   30,
   'Too many new accounts from this network. Please try again later.',
 );
+const registerPerEmail = limit(
+  'register_email',
+  60 * MINUTE,
+  8,
+  'Too many codes were requested for this address. Please try again in an hour.',
+  (req) => `register:${email(req)}`,
+);
+/** So that nobody can fill another person's inbox. Counts only while registering sends an email. */
+export const registerEmailLimit: RequestHandler = (req, res, next) =>
+  emailRequired() ? registerPerEmail(req, res, next) : next();
 /** Every request counts, since each one can send an email. */
 export const resetAccountLimit = limit('reset_account', 60 * MINUTE, 5, WAIT, (req) => `reset:${email(req)}`);
 export const resetAddressLimit = limit('reset_address', 60 * MINUTE, 20, WAIT);
+/** Wrong passwords or codes when a signed-in person confirms who they are. */
+export const identityLimit = limit('identity', 15 * MINUTE, 10, WAIT, (req) => `identity:${req.account?.userId}`, true);
+/** Every request counts, since each one sends an email. */
+export const emailCodeLimit = limit('email_code', 60 * MINUTE, 5, 'You have asked for many codes. Please try again in an hour.', (req) => `email-code:${req.account?.userId}`);
+export const exportLimit = limit(
+  'export',
+  60 * MINUTE,
+  20,
+  'You have downloaded your data many times this hour. Please try again later.',
+  (req) => `export:${req.account?.userId}`,
+);
 export const adminLimit = limit('admin_login', 15 * MINUTE, 10, WAIT, undefined, true);
 /** The passcode is shared, so guesses spread over many addresses are counted together as well. */
 export const adminTotalLimit = limit('admin_login_total', 15 * MINUTE, 100, WAIT, () => 'admin', true);

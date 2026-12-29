@@ -59,3 +59,19 @@ A new verified source is added as another provider with a title, publisher, addr
 ## Tests
 
 `tests/knowledge.test.ts`, `tests/medical-safety.test.ts`, `tests/emergency-detection.test.ts`, `tests/ai-safety.test.ts`, `tests/assistant-route.test.ts`. They use a stand-in AI, so they prove the code around the AI, not the medical quality of Gemini's answers.
+
+## Typed and spoken requests
+
+`POST /api/ai/assistant` takes `inputMode`: `manual` (the default) or `voice`.
+
+- `manual` uses the form (body part, duration, severity, other symptoms, age, risk factors, photo) and the description.
+- `voice` uses only what was said. The server drops every form field, even when a client sends it, and the prompt tells
+  the AI to ask about what is missing. No body part or severity is saved.
+- The conversation sent along holds only turns of the same complaint. Typed and spoken messages share one conversation.
+  Choices from the health details panel are never repeated in a spoken request.
+- After an assessment, spoken words count as a different complaint unless the patient chooses "About this conversation".
+- The page sends panel choices only after "Update & Ask AI" or "Use these". Recordings wait in a box of their own for the
+  patient to check, and are never sent by themselves. See `src/components/AssistantView.tsx` and `src/components/assistant/`.
+- A report is read through `/ai/report-analyze` and its values join the conversation. If the message sounds like an
+  emergency, the message goes first and the report waits.
+- Saved allergies, conditions and medicines, and the age from the profile, are sent in both modes for safety.

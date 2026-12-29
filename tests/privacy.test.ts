@@ -96,8 +96,8 @@ describe('privacy', () => {
     const { token, id } = people.asha;
     const view = () => call('GET', `/api/doctor/patients/${id}`, doctor);
     assert.equal((await view()).status, 403);
-    await call('POST', '/api/patient/doctors', token, { email: 'doctor@example.com' }, 201);
-    await call('PUT', '/api/patient/profile', token, { doctorAccessConsent: true, shareReportsConsent: false }, 200);
+    await call('POST', '/api/patient/doctors', token, { email: 'doctor@example.com', switchOnConsents: true }, 201);
+    await call('PUT', '/api/patient/profile', token, { doctorAccessConsent: true, shareReportsConsent: false, shareSummariesConsent: false }, 200);
     const withheld = await view();
     assert.equal(withheld.status, 200);
     assert.equal(withheld.body.reportsWithheld, true);
@@ -134,7 +134,7 @@ describe('privacy', () => {
       );
     assert.ok(mine(before, asha).length > 8);
 
-    const erased = await call('DELETE', '/api/patient/data', asha.token);
+    const erased = await call('DELETE', '/api/patient/data', asha.token, { password: asha.password, confirm: 'DELETE' });
     assert.deepEqual(erased.body, { ok: true, accountDeleted: true });
     const saved = await rawDatabase(app.mongoUrl);
     assert.deepEqual(mine(saved, asha), []);

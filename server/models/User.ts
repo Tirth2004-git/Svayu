@@ -14,6 +14,11 @@ export const User = defineModel(
     passwordSalt: requiredText,
     doctorStatus: { type: String, enum: ['pending', 'approved', 'rejected'] },
     registrationNumber: text,
+    specialization: text,
+    twoFactor: { secret: text, recoveryHashes: { type: [String], default: undefined }, enabledAt: text, lastStep: Number },
+    emailVerifiedAt: text,
+    emailCode: { hash: text, salt: text, expiresAt: text, attempts: Number, sentAt: text },
+    resetSentAt: text,
     sessionVersion: { type: Number, min: 0 }, // Raising it will end every session of the account
     createdAt: requiredText,
   },

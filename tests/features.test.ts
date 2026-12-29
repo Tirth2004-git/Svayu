@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import { withholdDosesInDiet } from '../server/services/aiSafety.ts';
 import { PNG, startFakeCloudinary } from './fakeCloudinary.ts';
 import { type FakeAi, startApp, startFakeAi, type TestApp } from './helpers.ts';
+import { ageOn } from '../server/services/patientDefaults.ts';
 
 describe('modules', () => {
   let app: TestApp;
@@ -38,11 +39,11 @@ describe('modules', () => {
 
   it('profile: is created with the account, updated and read back', async () => {
     assert.equal((await dashboard()).profile.fullName, 'Test Patient 1');
-    await call('PUT', '/api/patient/profile', { age: 41, district: 'Surat', allergies: ['Penicillin'], language: 'gu' });
+    await call('PUT', '/api/patient/profile', { dateOfBirth: '1985-01-01', age: 5, district: 'Surat', allergies: ['Penicillin'], language: 'gu' });
     const { profile } = await dashboard();
-    assert.deepEqual([profile.age, profile.district, profile.allergies, profile.language], [41, 'Surat', ['Penicillin'], 'gu']);
+    assert.deepEqual([profile.age, profile.district, profile.allergies, profile.language], [ageOn('1985-01-01'), 'Surat', ['Penicillin'], 'gu']);
     assert.equal(profile.fullName, 'Test Patient 1');
-    await call('PUT', '/api/patient/profile', { age: -4 }, 400);
+    await call('PUT', '/api/patient/profile', { dateOfBirth: '2999-01-01' }, 400);
     assert.equal((await dashboard(bela)).profile.district === 'Surat', false);
   });
 
@@ -331,7 +332,7 @@ describe('modules', () => {
     const { summary } = await call('POST', '/api/ai/doctor-summary', { language: 'en' }, 201);
     assert.deepEqual(summary.medicationsList, ['Metformin 500 mg, 1 tablet']); // The patient's own prescription
     assert.ok(!summary.aiObservations[0].includes('10 mg'));
-    await call('POST', '/api/patient/doctors', { email: 'rao@example.com' }, 201);
+    await call('POST', '/api/patient/doctors', { email: 'rao@example.com', switchOnConsents: true }, 201);
     const record = `/api/doctor/patients/${(await dashboard()).profile.id}`;
     const seen = () => call('GET', record, undefined, 200, doctor);
     const review = (status: number, token = doctor) =>
@@ -350,7 +351,7 @@ describe('modules', () => {
     assert.equal(data.medicalReports[0].doctorReviewStatus, 'reviewed');
     assert.ok(data.timelineEvents.some((e: any) => e.category === 'doctor_visit'));
 
-    await call('PUT', '/api/patient/profile', { shareReportsConsent: false });
+    await call('PUT', '/api/patient/profile', { shareReportsConsent: false, shareSummariesConsent: false });
     await review(403);
     await call('PATCH', `${record}/reports/${report.id}/review`, undefined, 403, doctor);
     await call('PATCH', `/api/doctor-summary/${summary.id}/approve`, undefined, 403);

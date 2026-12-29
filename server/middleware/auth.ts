@@ -24,6 +24,8 @@ export const PUBLIC_API_ROUTES = new Set([
   'POST /admin/claim',
   'POST /admin/login',
   'POST /auth/register',
+  'POST /auth/register/resend',
+  'POST /auth/register/verify',
   'POST /auth/login',
   'POST /auth/forgot-password',
   'POST /auth/reset-password',

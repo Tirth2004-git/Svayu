@@ -158,7 +158,7 @@ router.post(
           profileSummary: `Name: ${profile.fullName || 'Not entered'}, Age: ${person.age ?? 'Not entered'}, Sex: ${person.sex ?? 'Not entered'}, Blood Group: ${profile.bloodGroup || 'Unknown'}, District: ${profile.district}, Allergies: ${profile.allergies.join(', ') || 'None listed'}, Conditions: ${profile.existingConditions.join(', ') || 'None listed'}.`,
           symptomsSummary:
             symptoms
-              .map((s) => `${s.createdAt.slice(0, 10)} (${s.bodyLocation}, ${s.severity}): ${s.symptoms}`)
+              .map((s) => `${s.createdAt.slice(0, 10)} (${[s.bodyLocation, s.severity].filter(Boolean).join(', ') || 'spoken'}): ${s.symptoms}`)
               .join('\n') || 'None recorded',
           reportsSummary:
             reports

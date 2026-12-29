@@ -1,204 +1,84 @@
 import {
-  AlertTriangle,
-  Building2,
+  AlertCircle,
   CalendarClock,
-  Camera,
-  Check,
+  ClipboardPlus,
+  FileText,
+  Keyboard,
   Loader2,
   Mic,
-  MicOff,
-  Pill,
-  Plus,
+  PanelRightClose,
+  Pencil,
   RotateCcw,
-  Send,
   Stethoscope,
-  Utensils,
+  Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { AI_TEXT } from '../lib/aiText';
+import { useEffect, useRef, useState } from 'react';
 import { apiFetch, fileToBase64 } from '../lib/api';
 import { T } from '../lib/i18n';
-import { getNowInTimezone, MEAL_LABELS, NOTIF_TEXT } from '../lib/notifications';
 import { playGeminiTTS, startVoiceCapture, stopGeminiTTS, unlockTTSAudio } from '../lib/speech';
-import type {
-  AssistantResponse,
-  Language,
-  MealReminderType,
-  NavSection,
-  SuggestedMedicine,
-  SuggestedNutritionMeal,
-} from '../types';
-import { BodyDiagram } from './BodyDiagram';
-import { EmergencyBanner } from './EmergencyBanner';
-import { SourceList } from './SourceList';
+import type { AssistantResponse, DashboardPayload, Language, MedicalReport, NavSection } from '../types';
+import { AnswerCard } from './assistant/AnswerCard';
+import { Composer, type VoiceNote } from './assistant/Composer';
+import {
+  type Attachment,
+  type ChatItem,
+  historyOf,
+  messageOf,
+  requestBody,
+  soundsUrgent,
+  type Turn,
+} from './assistant/conversation';
+import { detailLabels, hasDetails, type HealthDetails, NO_DETAILS } from './assistant/details';
+import { HealthDetailsPanel } from './assistant/HealthDetailsPanel';
+import { SPEAK_UI, spokenAnswer } from './assistant/spokenAnswer';
+import { MIC_PROBLEMS, TEXT } from './assistant/text';
 
-interface ChatItem {
-  role: 'user' | 'assistant';
-  text: string;
-  structured?: AssistantResponse;
-}
+const NO_VOICE: VoiceNote = { phase: 'off', words: '', interim: '', sameProblem: true };
+const MAX_FILE = 7 * 1024 * 1024; // What the server accepts, once the file is sent as text
+const FILE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+const HEADER_BUTTON =
+  'min-h-[44px] inline-flex items-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors cursor-pointer';
 
-function slotFromHHMM(hhmm: string): 'morning' | 'afternoon' | 'evening' | 'night' {
-  const h = Number((hhmm || '08:00').split(':')[0]);
-  if (h >= 4 && h < 12) return 'morning';
-  if (h >= 12 && h < 17) return 'afternoon';
-  if (h >= 17 && h < 21) return 'evening';
-  return 'night';
-}
-
-interface MedScheduleDraft {
-  key: string;
-  med: SuggestedMedicine;
-  prescribedDose: string;
-  foodTiming: 'before_food' | 'after_food' | 'with_food';
-  reminderTimes: string[];
-  startDate: string;
-  endDate: string;
-  instructions: string;
-  doctorConfirmed: boolean;
-}
-
-const SPEAK_UI: Record<
-  Language,
-  {
-    modeOn: string;
-    modeOff: string;
-    modeHint: string;
-    sendSpeak: string;
-    listen: string;
-    preparing: string;
-    stop: string;
-    emergencyVoice: string;
-    followUpPrefix: string;
-    possiblePrefix: string;
-    homeCarePrefix: string;
-    medPrefix: string;
-    foodPrefix: string;
-    doctorPrefix: string;
-  }
-> = {
-  en: {
-    modeOn: 'Speaking Mode ON',
-    modeOff: 'Answer in Speaking Mode',
-    modeHint: 'Replies will be spoken aloud clearly in English.',
-    sendSpeak: 'Answer in Voice',
-    listen: 'Listen Answer',
-    preparing: 'Preparing voice...',
-    stop: 'Stop Voice',
-    emergencyVoice:
-      'Emergency alert. Your symptoms may need urgent medical care right now. Please call 108 or 112 immediately, or go to the nearest emergency hospital with a family member.',
-    followUpPrefix: 'Please answer these questions:',
-    possiblePrefix: 'Possible causes to discuss with a doctor:',
-    homeCarePrefix: 'Simple home care:',
-    medPrefix: 'Suggested medicines to confirm with a doctor first:',
-    foodPrefix: 'Helpful food guidance:',
-    doctorPrefix: 'Recommended specialist to visit:',
-  },
-  gu: {
-    modeOn: 'બોલતો જવાબ ચાલુ છે',
-    modeOff: 'બોલીને જવાબ સાંભળો',
-    modeHint: 'જવાબ ગુજરાતીમાં સ્પષ્ટ રીતે બોલીને સંભળાવવામાં આવશે.',
-    sendSpeak: 'બોલીને જવાબ આપો',
-    listen: 'જવાબ સાંભળો',
-    preparing: 'અવાજ તૈયાર થઈ રહ્યો છે...',
-    stop: 'અવાજ બંધ કરો',
-    emergencyVoice:
-      'કટોકટીની ચેતવણી. તમારા લક્ષણો માટે તરત જ ડૉક્ટરની મદદ જરૂરી છે. કૃપા કરીને તરત જ 108 અથવા 112 પર ફોન કરો અથવા પરિવારના સભ્ય સાથે નજીકની હોસ્પિટલ જાઓ.',
-    followUpPrefix: 'કૃપા કરીને આ પ્રશ્નોના જવાબ આપો:',
-    possiblePrefix: 'ડૉક્ટર સાથે ચર્ચા કરવા માટેના સંભવિત કારણો:',
-    homeCarePrefix: 'ઘરે રાખવાની સરળ કાળજી:',
-    medPrefix: 'પહેલા ડૉક્ટરને પૂછીને લેવાની દવાઓ:',
-    foodPrefix: 'ઉપયોગી ખોરાકની સલાહ:',
-    doctorPrefix: 'કયા ડૉક્ટરને બતાવવું:',
-  },
-  hi: {
-    modeOn: 'बोलने का मोड चालू है',
-    modeOff: 'बोलकर जवाब सुनें',
-    modeHint: 'जवाब हिंदी में साफ आवाज़ में बोलकर सुनाया जाएगा।',
-    sendSpeak: 'बोलकर जवाब दें',
-    listen: 'जवाब सुनें',
-    preparing: 'आवाज़ तैयार हो रही है...',
-    stop: 'आवाज़ रोकें',
-    emergencyVoice:
-      'आपातकालीन चेतावनी। आपके लक्षणों के लिए तुरंत डॉक्टर की मदद ज़रूरी हो सकती है। कृपया तुरंत 108 या 112 पर कॉल करें या परिवार के साथ नज़दीकी अस्पताल जाएं।',
-    followUpPrefix: 'कृपया इन सवालों के जवाब दें:',
-    possiblePrefix: 'डॉक्टर से चर्चा करने योग्य संभावित कारण:',
-    homeCarePrefix: 'घर पर साधारण देखभाल:',
-    medPrefix: 'पहले डॉक्टर से पूछकर लेने वाली दवाएं:',
-    foodPrefix: 'मददगार भोजन सलाह:',
-    doctorPrefix: 'किस डॉक्टर को दिखाएं:',
-  },
-};
-
-function buildSpokenAnswerText(msg: ChatItem, language: Language): string {
-  const ui = SPEAK_UI[language];
-  const s = msg.structured;
-  if (!s) return msg.text;
-  if (s.stage === 'emergency') {
-    return `${ui.emergencyVoice} ${s.reply || ''}`.trim();
-  }
-  const parts: string[] = [];
-  if (msg.text) parts.push(msg.text);
-  if (s.followUpQuestions && s.followUpQuestions.length > 0) {
-    parts.push(`${ui.followUpPrefix} ${s.followUpQuestions.slice(0, 4).join('. ')}`);
-  }
-  if (s.stage === 'analysis') {
-    if (s.possibleConditions?.length) {
-      parts.push(
-        `${ui.possiblePrefix} ${s.possibleConditions
-          .slice(0, 2)
-          .map((c) => c.name)
-          .join(', ')}.`
-      );
-    }
-    if (s.homeCare?.doList?.length) {
-      parts.push(`${ui.homeCarePrefix} ${s.homeCare.doList.slice(0, 2).join('. ')}`);
-    }
-    if (s.suggestedMedicines?.length) {
-      parts.push(
-        `${ui.medPrefix} ${s.suggestedMedicines
-          .slice(0, 2)
-          .map((m) => m.name)
-          .join(', ')}.`
-      );
-    }
-    if (s.recommendedSpecialist) {
-      parts.push(`${ui.doctorPrefix} ${s.recommendedSpecialist}.`);
-    }
-  }
-  return parts.join(' ').trim().slice(0, 900);
-}
+let lastId = 0;
+const nextId = () => ++lastId;
 
 export function AssistantView({
   language,
   timezone = 'Asia/Kolkata',
+  data,
   onNavigate,
   onRefresh,
 }: {
   language: Language;
   timezone?: string;
-  onNavigate: (s: NavSection, specialtyHint?: string) => void;
+  data: Pick<DashboardPayload, 'profile' | 'symptomHistory' | 'medicines'>;
+  onNavigate: (s: NavSection, hint?: string) => void;
   onRefresh: () => void;
 }) {
   const t = T[language];
+  const text = TEXT[language];
   const speakUi = SPEAK_UI[language];
-  const notifCopy = NOTIF_TEXT[language];
-  const text = AI_TEXT[language];
-  const [bodyLocation, setBodyLocation] = useState('Knees / Legs');
-  const [severity, setSeverity] = useState<'mild' | 'moderate' | 'severe'>('mild');
-  const [duration, setDuration] = useState('');
-  const [associated, setAssociated] = useState('');
-  const [age, setAge] = useState('');
-  const [riskFactors, setRiskFactors] = useState('');
-  const [input, setInput] = useState('');
+
   const [messages, setMessages] = useState<ChatItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [topic, setTopic] = useState(0);
+  const [loading, setLoading] = useState<'' | 'report' | 'answer'>('');
   const [error, setError] = useState('');
-  const [actionBanner, setActionBanner] = useState<{ text: string; goReminders?: boolean } | null>(null);
-  const [listening, setListening] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  // Typed text, spoken words and health details are three separate things. None of them ever fills in another.
+  const [draft, setDraft] = useState('');
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [voice, setVoice] = useState<VoiceNote>(NO_VOICE);
+  const [details, setDetails] = useState<HealthDetails>(NO_DETAILS);
+  /** The details the patient agreed to send. Choices in the panel do nothing until then. */
+  const [confirmed, setConfirmed] = useState<HealthDetails | null>(null);
+
+  const [panelOpen, setPanelOpen] = useState(true); // Beside the conversation, on wide screens
+  const [drawerOpen, setDrawerOpen] = useState(false); // Over it, on narrow ones
+
   const [speakingMode, setSpeakingMode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('svayu_speaking_mode');
@@ -207,1056 +87,553 @@ export function AssistantView({
       return true;
     }
   });
-  const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
-  const [loadingAudioIdx, setLoadingAudioIdx] = useState<number | null>(null);
-  const [stopRec, setStopRec] = useState<(() => void) | null>(null);
-  const [photo, setPhoto] = useState<{ name: string; base64: string; mimeType: string } | null>(null);
+  const [audio, setAudio] = useState<{ id: number; state: 'preparing' | 'playing' } | null>(null);
+
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const threadEnd = useRef<HTMLDivElement>(null);
+  const detailsOpener = useRef<HTMLElement | null>(null);
+  const stopRec = useRef<(() => void) | null>(null);
+  const voiceSession = useRef(0); // Words that arrive late from an earlier recording are ignored
+  const listening = useRef(false); // For replies that arrive while the patient is speaking
+  const chat = useRef(0); // A reply to a conversation that was closed is dropped
+
+  useEffect(
+    () => () => {
+      chat.current += 1;
+      voiceSession.current += 1;
+      stopRec.current?.();
+      stopGeminiTTS();
+    },
+    [],
+  );
+
+  const newest = messages[messages.length - 1];
+  useEffect(() => {
+    if (!newest) return;
+    // A reply is read from its first line; the patient's own message is followed by the waiting line
+    const node = newest.role === 'assistant' ? document.getElementById(`message-${newest.id}`) : threadEnd.current;
+    node?.scrollIntoView({ block: newest.role === 'assistant' ? 'start' : 'end' });
+  }, [newest?.id]);
 
   useEffect(() => {
-    return () => {
-      stopGeminiTTS();
-    };
-  }, []);
+    if (!drawerOpen) return;
+    document.getElementById('close-health-details')?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeDetails();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen]);
 
-  // Medicine & nutrition schedule state
-  const [medDraft, setMedDraft] = useState<MedScheduleDraft | null>(null);
-  const [savingMedKey, setSavingMedKey] = useState<string | null>(null);
-  const [addedMedKeys, setAddedMedKeys] = useState<Record<string, boolean>>({});
-  const [savingMealKey, setSavingMealKey] = useState<string | null>(null);
-  const [addedMealKeys, setAddedMealKeys] = useState<Record<string, boolean>>({});
+  const openDetails = () => {
+    if (window.matchMedia('(min-width: 1280px)').matches) return setPanelOpen(true);
+    detailsOpener.current = document.activeElement as HTMLElement | null;
+    setDrawerOpen(true);
+  };
+  function closeDetails() {
+    if (window.matchMedia('(min-width: 1280px)').matches) setPanelOpen(false);
+    setDrawerOpen(false);
+    detailsOpener.current?.focus();
+    detailsOpener.current = null;
+  }
 
-  const openMedDraft = (key: string, med: SuggestedMedicine) => {
-    setError('');
-    setMedDraft({
-      key,
-      med,
-      prescribedDose: med.typicalDose || '',
-      foodTiming: med.foodTiming || 'after_food',
-      reminderTimes: med.reminderTimes && med.reminderTimes.length > 0 ? [...med.reminderTimes] : ['08:00'],
-      startDate: getNowInTimezone(timezone).date,
-      endDate: '',
-      instructions: `${med.purpose}${med.consultDoctorNote ? ` · ${med.consultDoctorNote}` : ''}`.slice(0, 280),
-      doctorConfirmed: false,
+  // ---------- Reading aloud ----------
+  const silence = () => {
+    stopGeminiTTS();
+    setAudio(null);
+  };
+  const readAloud = async (item: ChatItem) => {
+    unlockTTSAudio();
+    setAudio({ id: item.id, state: 'preparing' });
+    await playGeminiTTS(spokenAnswer(item, language), language, {
+      onStart: () => setAudio({ id: item.id, state: 'playing' }),
+      onEnd: () => setAudio(null),
+      onError: (message) => {
+        setAudio(null);
+        setError(message);
+      },
     });
   };
-
-  const saveMedDraft = async () => {
-    if (!medDraft) return;
-    if (!medDraft.doctorConfirmed) {
-      setError('Please confirm that you will consult a qualified doctor first before adding this medicine.');
-      return;
-    }
-    if (!medDraft.prescribedDose.trim()) {
-      setError('Enter the dose your doctor gave you.');
-      return;
-    }
-    const cleanTimes = Array.from(new Set(medDraft.reminderTimes.filter(Boolean))).sort();
-    if (cleanTimes.length === 0) {
-      setError('Add at least one reminder time.');
-      return;
-    }
-    setSavingMedKey(medDraft.key);
-    setError('');
+  const toggleSpeaking = () => {
+    const next = !speakingMode;
+    setSpeakingMode(next);
     try {
-      const freqLabel =
-        cleanTimes.length === 1
-          ? 'Once daily'
-          : cleanTimes.length === 2
-            ? 'Twice daily'
-            : cleanTimes.length === 3
-              ? 'Three times daily'
-              : cleanTimes.length === 4
-                ? 'Four times daily'
-                : `Custom (${cleanTimes.length}x/day)`;
-      await apiFetch('/api/medicines', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: medDraft.med.name,
-          genericName: medDraft.med.genericName || '',
-          medicineType: medDraft.med.medicineType || 'tablet',
-          strength: medDraft.med.strength || '',
-          prescribedDose: medDraft.prescribedDose.trim(),
-          frequency: freqLabel,
-          frequencyPreset: medDraft.med.frequencyPreset || 'custom',
-          reminderTimes: cleanTimes,
-          slots: Array.from(new Set(cleanTimes.map(slotFromHHMM))),
-          foodTiming: medDraft.foodTiming,
-          startDate: medDraft.startDate || getNowInTimezone(timezone).date,
-          endDate: medDraft.endDate || '',
-          prescribingDoctor: 'To confirm with doctor',
-          instructions: medDraft.instructions.trim(),
-          enabled: true,
-        }),
-      });
-      setAddedMedKeys((prev) => ({ ...prev, [medDraft.key]: true }));
-      setActionBanner({
-        text: `${medDraft.med.name} added to your medicine schedule at ${cleanTimes.join(', ')}. Remember to consult a doctor first.`,
-        goReminders: true,
-      });
-      setMedDraft(null);
-      onRefresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add medicine to schedule.');
-    } finally {
-      setSavingMedKey(null);
+      localStorage.setItem('svayu_speaking_mode', next ? '1' : '0');
+    } catch {
+      // storage unavailable
     }
+    if (next) unlockTTSAudio();
+    else silence();
   };
 
-  const applyNutritionMeals = async (msgIdx: number, meals: SuggestedNutritionMeal[], singleKey?: string) => {
-    const busyKey = singleKey || `all:${msgIdx}`;
-    setSavingMealKey(busyKey);
+  // ---------- Speaking ----------
+  const endRecording = () => {
+    voiceSession.current += 1;
+    stopRec.current?.();
+    stopRec.current = null;
+    listening.current = false;
+  };
+  const record = () => {
+    endRecording();
+    silence(); // Otherwise the microphone would hear the AI
     setError('');
-    try {
-      await apiFetch('/api/reminders/diet/apply-suggestions', {
-        method: 'POST',
-        body: JSON.stringify({
-          meals: meals.map((m) => ({
-            mealType: m.mealType as MealReminderType,
-            suggestedTime: m.suggestedTime,
-            foodName: m.foodName,
-            enabled: true,
-          })),
-        }),
-      });
-      setAddedMealKeys((prev) => {
-        const next = { ...prev };
-        for (const m of meals) next[`${msgIdx}:${m.mealType}`] = true;
-        return next;
-      });
-      setActionBanner({
-        text:
-          meals.length === 1
-            ? `${MEAL_LABELS[language]?.[meals[0].mealType] || meals[0].mealType} added to your nutrition timetable (${meals[0].suggestedTime}).`
-            : `All ${meals.length} suggested meals added to your nutrition timetable.`,
-        goReminders: true,
-      });
-      onRefresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update nutrition timetable.');
-    } finally {
-      setSavingMealKey(null);
-    }
+    const session = voiceSession.current;
+    const current = () => session === voiceSession.current;
+    const inTopic = messages.filter((m) => m.topic === topic && !m.failed);
+    const last = inTopic[inTopic.length - 1];
+    // Words spoken after a finished assessment may be about something else, so that is assumed unless the patient says otherwise
+    const sameProblem = last ? last.role === 'user' || Boolean(last.report) || last.answer?.stage === 'followup' : true;
+    let heard = '';
+    const finish = (problem = '') => {
+      if (!current()) return;
+      listening.current = false;
+      stopRec.current = null;
+      voiceSession.current += 1; // Only the first ending counts
+      setVoice(heard ? { phase: 'review', words: heard, interim: '', sameProblem } : NO_VOICE);
+      if (problem || !heard) setError(problem || text.nothingHeard);
+    };
+    listening.current = true;
+    setVoice({ phase: 'listening', words: '', interim: '', sameProblem });
+    stopRec.current = startVoiceCapture(
+      language,
+      (words) => {
+        if (current()) heard = words.slice(0, 2000);
+      },
+      () => finish(),
+      (message, code) => {
+        const known = MIC_PROBLEMS[language][code === 'service-not-allowed' ? 'not-allowed' : code];
+        finish(code === 'no-speech' ? '' : known ?? message);
+      },
+      (live) => {
+        if (current()) setVoice((v) => ({ ...v, words: live.final, interim: live.interim }));
+      },
+    );
+  };
+  const changeVoice = (change: Partial<VoiceNote> | null) => {
+    if (change) return setVoice((v) => ({ ...v, ...change }));
+    endRecording();
+    setVoice(NO_VOICE);
   };
 
-  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // ---------- Sending ----------
+  const send = async (turn: Turn, inTopic: number, again?: ChatItem) => {
+    if (loading) return;
+    const session = chat.current;
+    const open = () => session === chat.current;
+    if (speakingMode) unlockTTSAudio(); // Must happen while the tap is being handled
+    silence();
+    setError('');
+    setNotice('');
+    setTopic(inTopic);
+
+    const past = messages.filter((m) => m.id !== again?.id);
+    const history = historyOf(past, inTopic, language, turn.mode);
+    const mine: ChatItem = {
+      id: again?.id ?? nextId(),
+      role: 'user',
+      topic: inTopic,
+      text: messageOf(turn, language) || (turn.attachment ? `${text.addedReport} ${turn.attachment.name}` : ''),
+      turn,
+    };
+    setMessages([...past, mine]);
+
+    let reply: ChatItem | null = null;
+    try {
+      let pending = turn;
+      if (turn.attachment?.kind === 'report') {
+        const { base64, mimeType, name } = turn.attachment;
+        setLoading('report');
+        const { report } = await apiFetch<{ report: MedicalReport }>('/api/ai/report-analyze', {
+          method: 'POST',
+          body: JSON.stringify({ language, fileName: name, mimeType, fileBase64: base64 }),
+        });
+        onRefresh();
+        if (!open()) return;
+        reply = { id: nextId(), role: 'assistant', topic: inTopic, text: report.aiExplanation, report };
+        const read = reply;
+        setMessages((all) => [...all, read]);
+        history.push(...historyOf([read], inTopic, language, turn.mode));
+        // The report is saved now, so sending the question again must not save it twice
+        pending = { ...turn, attachment: null };
+        setMessages((all) => all.map((m) => (m.id === mine.id ? { ...m, turn: { ...pending } } : m)));
+      }
+      if (messageOf(pending, language)) {
+        setLoading('answer');
+        const answer = await apiFetch<AssistantResponse>('/api/ai/assistant', {
+          method: 'POST',
+          body: JSON.stringify(requestBody(pending, history, language)),
+        });
+        if (answer.recordId) onRefresh();
+        if (!open()) return;
+        const answered: ChatItem = { id: nextId(), role: 'assistant', topic: inTopic, text: answer.reply, answer };
+        reply = answered;
+        setMessages((all) => [...all, answered]);
+      }
+    } catch (err) {
+      if (!open()) return;
+      setError(err instanceof Error ? err.message : 'Unable to reach the AI assistant');
+      setMessages((all) => all.map((m) => (m.id === mine.id ? { ...m, failed: true } : m)));
+    } finally {
+      if (open()) setLoading('');
+    }
+    // Never over the patient's own voice
+    if (reply && speakingMode && !listening.current) void readAloud(reply);
+  };
+
+  const sendTyped = (withDetails = confirmed, detailsAlone = false) => {
+    const words = draft.trim();
+    if (loading || (!words && !attachment && !detailsAlone)) return;
+    const turn: Turn = { mode: 'manual', words, details: withDetails, attachment };
+    // An emergency is answered at once, and the report waits in the box
+    const reportWaits =
+      attachment?.kind === 'report' && soundsUrgent(turn, historyOf(messages, topic, language, 'manual'), language);
+    if (reportWaits) turn.attachment = null;
+    else setAttachment(null);
+    setDraft('');
+    void send(turn, topic);
+  };
+  const sendSpoken = () => {
+    const words = voice.words.trim();
+    if (loading || voice.phase !== 'review' || !words) return;
+    setVoice(NO_VOICE);
+    const another = !voice.sameProblem && messages.length > 0;
+    if (another && confirmed) {
+      // Details sent for the last problem must not follow into this one
+      setDetails(NO_DETAILS);
+      setConfirmed(null);
+    }
+    void send({ mode: 'voice', words, details: null, attachment: null }, another ? topic + 1 : topic);
+  };
+  const analyseNow = () => {
+    const asked = [...messages].reverse().find((m) => m.role === 'user' && !m.failed);
+    const mode = asked?.turn?.mode ?? 'manual';
+    void send(
+      {
+        mode,
+        words: t.assistant.getAnalysisNow,
+        details: mode === 'manual' ? confirmed : null,
+        attachment: null,
+        forceAnalysis: true,
+      },
+      topic,
+    );
+  };
+  const confirmDetails = () => setConfirmed(hasDetails(details) ? details : null);
+  const askWithDetails = () => {
+    confirmDetails();
+    if (drawerOpen) closeDetails();
+    sendTyped(details, true);
+  };
+
+  const editFailed = (item: ChatItem) => {
+    if (!item.turn) return;
+    const { words, attachment: file } = item.turn;
+    setMessages((all) => all.filter((m) => m.id !== item.id));
+    setError('');
+    if (words) setDraft((now) => [now.trim(), words].filter(Boolean).join('\n'));
+    if (file) setAttachment((now) => now ?? file);
+    boxRef.current?.focus();
+  };
+
+  const pickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // So that the same file can be chosen again
     if (!file) return;
+    if (!FILE_TYPES.includes(file.type)) return setError(text.badFile);
+    if (file.size > MAX_FILE) return setError(text.bigFile);
     try {
       const { base64, mimeType } = await fileToBase64(file);
-      if (!mimeType.startsWith('image/')) {
-        setError('Please select a JPG or PNG photo.');
-        return;
-      }
-      setPhoto({ name: file.name, base64, mimeType });
+      setAttachment({ name: file.name, base64, mimeType, kind: mimeType === 'application/pdf' ? 'report' : 'photo' });
       setError('');
     } catch {
-      setError('Could not read image file.');
+      setError(text.unreadable);
     }
   };
 
-  const handleVoice = () => {
-    stopGeminiTTS();
-    setSpeakingIdx(null);
-    setLoadingAudioIdx(null);
-    if (listening && stopRec) {
-      stopRec();
-      setListening(false);
-      return;
-    }
-    setError('');
-    setListening(true);
-    const stopper = startVoiceCapture(
-      language,
-      (transcript) => setInput((prev) => (prev ? `${prev} ${transcript}` : transcript)),
-      () => setListening(false),
-      (msg) => {
-        setListening(false);
-        setError(msg);
-      }
-    );
-    if (!stopper) {
-      setListening(false);
-    } else {
-      setStopRec(() => stopper);
-    }
-  };
-
-  const speakMessage = async (idx: number, msg: ChatItem) => {
-    if (speakingIdx === idx || loadingAudioIdx === idx) {
-      stopGeminiTTS();
-      setSpeakingIdx(null);
-      setLoadingAudioIdx(null);
-      return;
-    }
-    unlockTTSAudio();
-    setError('');
-    setSpeakingIdx(null);
-    setLoadingAudioIdx(idx);
-    const spokenText = buildSpokenAnswerText(msg, language);
-    await playGeminiTTS(spokenText, language, {
-      onStart: () => {
-        setLoadingAudioIdx(null);
-        setSpeakingIdx(idx);
-      },
-      onEnd: () => {
-        setLoadingAudioIdx(null);
-        setSpeakingIdx(null);
-      },
-      onError: (errMsg) => {
-        setLoadingAudioIdx(null);
-        setSpeakingIdx(null);
-        setError(errMsg);
-      },
-    });
-  };
-
-  const sendMessage = async (forceAnalysis = false, overrideText?: string, forceSpeak = false) => {
-    const text = (overrideText ?? input).trim() || (photo ? 'Please look at this photo carefully and ask relevant follow-up questions.' : '');
-    if (!text) return;
-    const shouldSpeak = speakingMode || forceSpeak;
-    if (shouldSpeak) unlockTTSAudio();
-    setError('');
-    stopGeminiTTS();
-    setSpeakingIdx(null);
-    setLoadingAudioIdx(null);
-    const labelText = photo ? `${text} [Photo: ${photo.name}]` : text;
-    const nextHistory = [...messages, { role: 'user' as const, text: labelText }];
-    const newAssistantIdx = nextHistory.length;
-    setMessages(nextHistory);
-    setInput('');
-    const attached = photo;
-    setPhoto(null);
-    setLoading(true);
-    try {
-      const reply = await apiFetch<AssistantResponse>('/api/ai/assistant', {
-        method: 'POST',
-        body: JSON.stringify({
-          language,
-          message: text,
-          bodyLocation,
-          duration,
-          severity,
-          associatedSymptoms: associated,
-          age: /^\d{1,3}$/.test(age) && Number(age) <= 120 ? Number(age) : undefined,
-          riskFactors,
-          history: nextHistory.slice(0, -1).map((m) => ({ role: m.role, text: m.text })),
-          forceAnalysis,
-          imageBase64: attached?.base64,
-          mimeType: attached?.mimeType,
-        }),
-      });
-      const assistantMsg: ChatItem = { role: 'assistant', text: reply.reply, structured: reply };
-      setMessages((prev) => [...prev, assistantMsg]);
-      if (reply.stage === 'analysis' || reply.stage === 'emergency') {
-        onRefresh();
-      }
-      if (shouldSpeak) {
-        void speakMessage(newAssistantIdx, assistantMsg);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach AI assistant');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const resetChat = () => {
-    stopGeminiTTS();
-    setSpeakingIdx(null);
-    setLoadingAudioIdx(null);
+  const startAgain = () => {
+    chat.current += 1;
+    silence();
+    changeVoice(null);
     setMessages([]);
-    setInput('');
-    setDuration('');
-    setAssociated('');
-    setAge('');
-    setRiskFactors('');
+    setTopic(0);
+    setLoading('');
+    setDraft('');
+    setAttachment(null);
+    setDetails(NO_DETAILS);
+    setConfirmed(null);
     setError('');
-    setActionBanner(null);
-    setMedDraft(null);
+    setNotice('');
   };
+
+  const included = confirmed ? detailLabels(confirmed, language) : [];
+  const welcome = [
+    { icon: Keyboard, title: text.type, hint: text.typeHint, onClick: () => boxRef.current?.focus() },
+    { icon: Mic, title: text.speak, hint: text.speakHint, onClick: record },
+    { icon: Upload, title: text.upload, hint: text.uploadHint, onClick: () => fileRef.current?.click() },
+  ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#0e3a20]">{t.assistant.title}</h1>
-          <p className="mt-1 text-sm text-[#4b6353] max-w-2xl">{t.assistant.subtitle}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !speakingMode;
-              setSpeakingMode(next);
-              try {
-                localStorage.setItem('svayu_speaking_mode', next ? '1' : '0');
-              } catch {
-                // ignore storage errors
-              }
-              if (next) {
-                unlockTTSAudio();
-              } else {
-                stopGeminiTTS();
-                setSpeakingIdx(null);
-                setLoadingAudioIdx(null);
-              }
-            }}
-            className={`min-h-[46px] px-4 py-2 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
-              speakingMode
-                ? 'bg-[#15803d] text-white border-[#15803d]'
-                : 'bg-[#f0fdf4] text-[#15803d] border-[#15803d]/40 hover:bg-[#dcfce7]'
-            }`}
-          >
-            <Volume2 className="w-5 h-5" />
-            <span>{speakingMode ? speakUi.modeOn : speakUi.modeOff}</span>
-          </button>
-          {messages.length > 0 && (
+    <div className="xl:flex xl:items-start xl:gap-5">
+      <div className="flex min-w-0 flex-1 flex-col min-h-[calc(100dvh-116px)] lg:min-h-dvh">
+        <header className="z-20 flex items-center justify-between gap-3 border-b border-[#dce6df] bg-[#f6faf7]/95 py-3 backdrop-blur-md lg:sticky lg:top-0">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[#15803d] text-white">
+              <Stethoscope className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <h1 className="text-lg font-bold leading-tight text-[#0e3a20] sm:text-xl">{t.assistant.title}</h1>
+              <p className="mt-0.5 truncate text-xs text-[#4b6353]">
+                <strong className="font-semibold text-[#15803d]">Svayu AI</strong> · {text.tagline}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={resetChat}
-              className="min-h-[46px] px-4 py-2 rounded-xl border border-[#dce6df] bg-white text-sm font-medium text-[#112217] inline-flex items-center gap-2 hover:bg-[#f0fdf4] cursor-pointer"
+              aria-pressed={speakingMode}
+              aria-label={speakingMode ? speakUi.modeOn : speakUi.modeOff}
+              title={speakUi.modeHint}
+              onClick={toggleSpeaking}
+              className={`${HEADER_BUTTON} ${
+                speakingMode ? 'border-[#15803d]/40 bg-[#dcfce7] text-[#166534]' : 'border-[#dce6df] bg-white text-[#4b6353] hover:bg-[#f0fdf4]'
+              }`}
             >
-              <RotateCcw className="w-4 h-4" />
-              <span>{t.assistant.startFresh}</span>
+              {speakingMode ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              <span className="hidden md:inline">{speakingMode ? speakUi.modeOn : speakUi.modeOff}</span>
             </button>
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={startAgain}
+                aria-label={t.assistant.startFresh}
+                title={t.assistant.startFresh}
+                className={`${HEADER_BUTTON} border-[#dce6df] bg-white text-[#112217] hover:bg-[#f0fdf4]`}
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span className="hidden sm:inline">{t.assistant.startFresh}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={panelOpen ? closeDetails : openDetails}
+              aria-label={panelOpen ? text.hide : text.show}
+              title={panelOpen ? text.hide : text.show}
+              className={`hidden xl:inline-flex min-h-[44px] items-center rounded-xl border border-[#dce6df] bg-white px-3 text-[#4b6353] hover:bg-[#f0fdf4] cursor-pointer`}
+            >
+              {panelOpen ? <PanelRightClose className="h-4 w-4" /> : <ClipboardPlus className="h-4 w-4" />}
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 py-5">
+          {messages.length === 0 ? (
+            <section className="mx-auto max-w-3xl rounded-3xl border border-[#dce6df] bg-white p-5 shadow-[0_1px_3px_rgba(14,58,32,0.06)] sm:p-8">
+              <h2 className="text-2xl font-bold text-[#0e3a20] sm:text-3xl">{text.hello}</h2>
+              <p className="mt-2 max-w-xl text-sm leading-relaxed text-[#4b6353] sm:text-base">{text.helloHint}</p>
+              <div className="mt-6 grid gap-3 sm:grid-cols-3">
+                {welcome.map(({ icon: Icon, title, hint, onClick }) => (
+                  <button
+                    key={title}
+                    type="button"
+                    onClick={onClick}
+                    className="flex items-center gap-3.5 rounded-2xl border border-[#dce6df] bg-[#f6faf7] p-4 text-left transition-colors hover:border-[#15803d] hover:bg-[#f0fdf4] cursor-pointer sm:flex-col sm:items-start"
+                  >
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#dcfce7] text-[#15803d]">
+                      <Icon className="h-5 w-5" />
+                    </span>
+                    <span>
+                      <span className="block text-base font-semibold text-[#0e3a20]">{title}</span>
+                      <span className="mt-0.5 block text-sm text-[#4b6353]">{hint}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-5 text-sm text-[#4b6353]">
+                {text.optional}{' '}
+                <button type="button" onClick={openDetails} className="min-h-[32px] font-semibold text-[#15803d] underline cursor-pointer xl:hidden">
+                  {text.show}
+                </button>
+              </p>
+            </section>
+          ) : (
+            <ol className="mx-auto max-w-3xl space-y-5">
+              {messages.map((msg, i) => (
+                <li key={msg.id} id={`message-${msg.id}`} className="scroll-mt-20 lg:scroll-mt-24">
+                  {i > 0 && messages[i - 1].topic !== msg.topic && (
+                    <p className="mb-5 flex items-center gap-3 text-xs font-medium text-[#4b6353]">
+                      <span className="h-px flex-1 bg-[#dce6df]" /> {text.newProblem} <span className="h-px flex-1 bg-[#dce6df]" />
+                    </p>
+                  )}
+                  {msg.role === 'user' ? (
+                    <div className="ml-auto flex w-fit max-w-[88%] flex-col items-end gap-1.5 sm:max-w-[75%]" data-role="user">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#4b6353]">
+                        {msg.turn?.mode === 'voice' && <Mic className="h-3 w-3" />}
+                        {msg.turn?.mode === 'voice' ? text.spoken : text.you}
+                      </span>
+                      <div className={`rounded-3xl rounded-tr-md px-4 py-3 text-white ${msg.failed ? 'bg-[#4b6353]' : 'bg-[#15803d]'}`}>
+                        {msg.turn?.attachment?.mimeType.startsWith('image/') && (
+                          <img src={msg.turn.attachment.base64} alt={msg.turn.attachment.name} className="mb-2 max-h-48 rounded-2xl object-cover" />
+                        )}
+                        {msg.turn?.attachment?.mimeType === 'application/pdf' && msg.turn.words && (
+                          <span className="mb-2 flex items-center gap-2 text-sm font-medium">
+                            <FileText className="h-4 w-4 shrink-0" /> <span className="min-w-0 break-all">{msg.turn.attachment.name}</span>
+                          </span>
+                        )}
+                        <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.text}</p>
+                      </div>
+                      {msg.turn?.words && msg.turn.details && (
+                        <p className="text-right text-xs text-[#4b6353]">{detailLabels(msg.turn.details, language).join(' · ')}</p>
+                      )}
+                      {msg.failed && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 text-xs font-semibold">
+                          <span className="inline-flex items-center gap-1 text-red-700">
+                            <AlertCircle className="h-3.5 w-3.5" /> {text.notSent}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={Boolean(loading)}
+                            onClick={() => msg.turn && void send(msg.turn, msg.topic, msg)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#dce6df] bg-white px-3 hover:bg-[#f0fdf4] disabled:opacity-50 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> {text.tryAgain}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(loading)}
+                            onClick={() => editFailed(msg)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#dce6df] bg-white px-3 hover:bg-[#f0fdf4] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" /> {text.edit}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex gap-3" data-role="assistant">
+                      <span className="mt-1 hidden h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#dcfce7] text-[#15803d] sm:grid">
+                        <Stethoscope className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1 rounded-3xl rounded-tl-md border border-[#dce6df] bg-white p-4 shadow-[0_1px_3px_rgba(14,58,32,0.06)] sm:p-5">
+                        <p className="mb-2 text-xs font-semibold text-[#15803d]">Svayu AI</p>
+                        <AnswerCard
+                          item={msg}
+                          language={language}
+                          timezone={timezone}
+                          audio={audio?.id === msg.id ? audio.state : 'off'}
+                          canListen={voice.phase !== 'listening'}
+                          busy={Boolean(loading)}
+                          latest={i === messages.length - 1}
+                          onListen={() => (audio?.id === msg.id ? silence() : void readAloud(msg))}
+                          onAnalyseNow={analyseNow}
+                          onNavigate={onNavigate}
+                          onRefresh={onRefresh}
+                          onError={setError}
+                          onSaved={(message) => {
+                            setNotice(message);
+                            onRefresh();
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </li>
+              ))}
+              {loading && (
+                <li role="status" className="flex items-center gap-2.5 text-sm text-[#4b6353] sm:pl-12">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#15803d]" />
+                  {loading === 'report' ? text.readingReport : text.thinking}
+                </li>
+              )}
+            </ol>
           )}
+          <div ref={threadEnd} className="scroll-mb-56" />
+        </div>
+
+        <div className="sticky bottom-[60px] z-20 -mx-1 bg-gradient-to-t from-[#f6faf7] from-85% to-transparent px-1 pb-2 pt-4 lg:bottom-0">
+          <div className="mx-auto max-w-3xl space-y-2">
+            {notice && (
+              <div role="status" className="flex items-center gap-2 rounded-2xl border border-[#15803d]/30 bg-[#f0fdf4] py-1.5 pl-4 pr-1.5 text-sm text-[#166534]">
+                <span className="flex-1">{notice}</span>
+                <button type="button" onClick={() => onNavigate('reminders')} className="min-h-[36px] inline-flex items-center gap-1 rounded-lg px-2 text-xs font-semibold underline cursor-pointer">
+                  <CalendarClock className="h-3.5 w-3.5" /> {t.nav.reminders}
+                </button>
+                <button type="button" onClick={() => setNotice('')} aria-label={text.cancel} className="grid h-9 w-9 shrink-0 place-items-center cursor-pointer">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            {error && (
+              <div role="alert" className="flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 py-1.5 pl-4 pr-1.5 text-sm text-red-800">
+                <span className="flex-1">{error}</span>
+                <button type="button" onClick={() => setError('')} aria-label={text.cancel} className="grid h-9 w-9 shrink-0 place-items-center cursor-pointer">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            <Composer
+              language={language}
+              boxRef={boxRef}
+              draft={draft}
+              attachment={attachment}
+              voice={voice}
+              loading={Boolean(loading)}
+              hasConversation={messages.some((m) => m.role === 'assistant')}
+              included={included}
+              detailsChanged={detailLabels(details, language).join() !== included.join()}
+              onDraft={setDraft}
+              onPickFile={() => fileRef.current?.click()}
+              onAttachment={setAttachment}
+              onSend={() => sendTyped()}
+              onRecord={record}
+              onStop={() => stopRec.current?.()} // The last words still arrive before the recording ends
+              onVoice={changeVoice}
+              onSendVoice={sendSpoken}
+              onVoiceToDraft={() => {
+                setDraft((now) => [now.trim(), voice.words.trim()].filter(Boolean).join(' '));
+                setVoice(NO_VOICE);
+              }}
+              onUseDetails={confirmDetails}
+              onRemoveDetails={() => {
+                setDetails(NO_DETAILS);
+                setConfirmed(null);
+              }}
+              onOpenDetails={openDetails}
+            />
+            <p className="px-2 text-center text-[11px] leading-snug text-[#4b6353]">
+              {t.assistant.notDiagnosis}{' '}
+              <a href="tel:108" className="font-semibold text-red-700 whitespace-nowrap">
+                {text.callNow}
+              </a>
+            </p>
+          </div>
         </div>
       </div>
 
-      {speakingMode && (
-        <div className="rounded-xl bg-[#f0fdf4] border border-[#15803d]/30 px-4 py-2.5 text-sm text-[#0e3a20] flex items-center gap-2.5">
-          <Volume2 className="w-5 h-5 text-[#15803d] shrink-0" />
-          <span>{speakUi.modeHint}</span>
-        </div>
-      )}
+      <input ref={fileRef} type="file" accept={FILE_TYPES.join(',')} onChange={pickFile} className="hidden" aria-hidden="true" tabIndex={-1} />
 
-      {/* Step 1: Body Map & Simple Context */}
-      <section className="rounded-2xl bg-white border border-[#dce6df] p-5 sm:p-6 space-y-5">
-        <h2 className="text-base font-semibold text-[#0e3a20]">{t.assistant.tapBody}</h2>
-        <BodyDiagram selected={bodyLocation} onSelect={setBodyLocation} language={language} />
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-[#dce6df]">
-          <div>
-            <label className="block text-xs font-medium text-[#4b6353] mb-1.5">
-              {t.assistant.durationLabel}
-            </label>
-            <input
-              type="text"
-              value={duration}
-              onChange={(e) => setDuration(e.target.value)}
-              placeholder="e.g., 2 days, 1 week"
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#4b6353] mb-1.5">
-              {t.assistant.associatedLabel}
-            </label>
-            <input
-              type="text"
-              value={associated}
-              onChange={(e) => setAssociated(e.target.value)}
-              placeholder="e.g., swelling, fever, cough"
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
-            />
-          </div>
-          <div>
-            <label htmlFor="assistant-age" className="block text-xs font-medium text-[#4b6353] mb-1.5">
-              {text.age}
-            </label>
-            <input
-              id="assistant-age"
-              type="text"
-              inputMode="numeric"
-              maxLength={3}
-              value={age}
-              onChange={(e) => setAge(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
-            />
-          </div>
-          <div>
-            <label htmlFor="assistant-risks" className="block text-xs font-medium text-[#4b6353] mb-1.5">
-              {text.riskFactors}
-            </label>
-            <input
-              id="assistant-risks"
-              type="text"
-              maxLength={500}
-              value={riskFactors}
-              onChange={(e) => setRiskFactors(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3.5 text-sm focus:outline-none focus:border-[#15803d]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#4b6353] mb-1.5">Severity</label>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#f0fdf4] rounded-xl border border-[#dce6df]">
-              {(['mild', 'moderate', 'severe'] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setSeverity(s)}
-                  className={`min-h-[36px] rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    severity === s
-                      ? s === 'severe'
-                        ? 'bg-red-600 text-white'
-                        : 'bg-[#15803d] text-white'
-                      : 'text-[#4b6353] hover:text-[#112217]'
-                  }`}
-                >
-                  {s === 'mild'
-                    ? t.assistant.severityMild
-                    : s === 'moderate'
-                    ? t.assistant.severityModerate
-                    : t.assistant.severitySevere}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Conversation Thread */}
-      {messages.length > 0 && (
-        <div className="space-y-4">
-          {messages.map((msg, idx) => (
-            <div
-              key={idx}
-              className={`rounded-2xl p-5 border ${
-                msg.role === 'user'
-                  ? 'bg-[#15803d] text-white border-[#15803d] ml-auto max-w-2xl'
-                  : 'bg-white text-[#112217] border-[#dce6df] mr-auto max-w-4xl'
-              }`}
-            >
-              {msg.structured?.stage === 'emergency' ? (
-                <EmergencyBanner language={language} compact />
-              ) : (
-                <>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs font-medium opacity-80">
-                      {msg.role === 'assistant' && <Stethoscope className="w-4 h-4 text-[#15803d]" />}
-                      <span>{msg.role === 'assistant' ? 'Svayu AI' : bodyLocation}</span>
-                    </div>
-                    {msg.role === 'assistant' && (
-                      <button
-                        type="button"
-                        onClick={() => void speakMessage(idx, msg)}
-                        className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                          speakingIdx === idx
-                            ? 'bg-[#15803d] text-white border-[#15803d]'
-                            : 'bg-[#f0fdf4] text-[#15803d] border-[#15803d]/30 hover:bg-[#dcfce7]'
-                        }`}
-                      >
-                        {loadingAudioIdx === idx ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" /> {speakUi.preparing}
-                          </>
-                        ) : speakingIdx === idx ? (
-                          <>
-                            <VolumeX className="w-4 h-4" /> {speakUi.stop}
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="w-4 h-4" /> {speakUi.listen}
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-2 text-sm sm:text-base leading-relaxed whitespace-pre-wrap">
-                    {msg.text}
-                  </p>
-                </>
-              )}
-
-              {/* Follow-up questions stage */}
-              {msg.structured?.followUpQuestions && msg.structured.followUpQuestions.length > 0 && (
-                <div className="mt-4 pt-4 border-t border-[#dce6df] space-y-2">
-                  <p className="text-xs font-semibold text-[#15803d]">
-                    {text.answerThese}
-                  </p>
-                  <ul className="space-y-1.5 text-sm text-[#112217]">
-                    {msg.structured.followUpQuestions.map((q, qi) => (
-                      <li key={qi} className="flex items-start gap-2">
-                        <span className="text-[#15803d] font-semibold tabular-nums">{qi + 1}.</span>
-                        <span>{q}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <button
-                    type="button"
-                    onClick={() => sendMessage(true, 'Please provide structured guidance based on the details shared.')}
-                    className="mt-3 min-h-[40px] px-4 py-2 rounded-xl bg-[#f0fdf4] border border-[#15803d]/30 text-sm font-medium text-[#15803d] hover:bg-[#dcfce7] cursor-pointer"
-                  >
-                    {t.assistant.getAnalysisNow}
-                  </button>
-                </div>
-              )}
-
-              {/* Full Educational Analysis Stage */}
-              {msg.structured?.stage === 'analysis' && (
-                <div className="mt-5 pt-5 border-t border-[#dce6df] space-y-5">
-                  {msg.structured.possibleConditions.length > 0 && (
-                    <div>
-                      <h3 className="text-sm font-semibold text-[#0e3a20]">
-                        {text.possible}
-                      </h3>
-                      <div className="mt-2 divide-y divide-[#dce6df]">
-                        {msg.structured.possibleConditions.map((c, ci) => (
-                          <div key={ci} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <p className="text-sm font-semibold text-[#112217]">{c.name}</p>
-                              <p className="text-xs text-[#4b6353] mt-0.5">{c.why}</p>
-                              {c.supportingSymptoms?.length > 0 && (
-                                <p className="text-xs text-[#112217] mt-0.5">
-                                  {text.supporting}: {c.supportingSymptoms.join(' · ')}
-                                </p>
-                              )}
-                              {c.libraryId && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate('library', c.libraryId)}
-                                  className="mt-1 text-xs font-medium text-[#15803d] underline cursor-pointer"
-                                >
-                                  {text.readMore}
-                                </button>
-                              )}
-                            </div>
-                            <span
-                              className={`text-xs font-medium shrink-0 ${
-                                c.urgency === 'urgent'
-                                  ? 'text-red-700'
-                                  : c.urgency === 'soon'
-                                  ? 'text-amber-700'
-                                  : 'text-[#15803d]'
-                              }`}
-                            >
-                              {text.urgency[c.urgency] ?? text.urgency.soon}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    className={`p-4 rounded-xl border ${
-                      ['now', 'today'].includes(msg.structured.consultation.when)
-                        ? 'border-red-200 bg-red-50'
-                        : 'border-[#15803d]/30 bg-[#f0fdf4]'
-                    }`}
-                  >
-                    <h4 className="text-sm font-semibold text-[#0e3a20]">
-                      {text.doctorVisit}: {text.when[msg.structured.consultation.when]}
-                    </h4>
-                    {msg.structured.consultation.reason && (
-                      <p className="mt-1 text-sm text-[#112217]">{msg.structured.consultation.reason}</p>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {(
-                      [
-                        [text.nextSteps, msg.structured.nextSteps],
-                        [text.risks, msg.structured.riskIndicators],
-                        [text.missing, msg.structured.missingInformation],
-                      ] as const
-                    )
-                      .filter(([, items]) => items.length > 0)
-                      .map(([title, items]) => (
-                        <div key={title} className="p-4 rounded-xl border border-[#dce6df]">
-                          <h4 className="text-sm font-semibold text-[#0e3a20]">{title}</h4>
-                          <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
-                            {items.map((item, i) => (
-                              <li key={i}>{item}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      ))}
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl bg-[#f6faf7] border border-[#dce6df]">
-                      <h4 className="text-sm font-semibold text-[#0e3a20]">{text.homeCare}</h4>
-                      <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
-                        {msg.structured.homeCare.doList.map((item, i) => (
-                          <li key={i}>{item}</li>
-                        ))}
-                      </ul>
-                      <p className="mt-2 text-xs text-[#4b6353]">
-                        {msg.structured.homeCare.hydrationAndRest}
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-xl bg-[#f6faf7] border border-[#dce6df]">
-                      <h4 className="text-sm font-semibold text-[#0e3a20]">{text.avoid}</h4>
-                      <ul className="mt-2 space-y-1 text-sm text-[#112217] list-disc list-inside">
-                        {msg.structured.homeCare.avoidList.map((item, i) => (
-                          <li key={i}>{item}</li>
-                        ))}
-                        {msg.structured.warningSigns.map((item, i) => (
-                          <li key={`w-${i}`} className="text-red-800">{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl border border-[#dce6df]">
-                      <h4 className="text-xs font-semibold text-[#15803d]">
-                        {text.evidence}
-                      </h4>
-                      <p className="mt-1.5 text-sm text-[#112217] leading-relaxed">
-                        {msg.structured.treatmentSystems.evidenceSupported}
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-xl border border-[#dce6df] bg-[#fafafa]">
-                      <h4 className="text-xs font-semibold text-[#4b6353]">
-                        {text.traditional}
-                      </h4>
-                      <p className="mt-1.5 text-sm text-[#4b6353] leading-relaxed">
-                        {msg.structured.treatmentSystems.traditionalLimitedEvidence}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Suitable Medicines (Grounded on Reference Data + Doctor-First Notice) */}
-                  {msg.structured.suggestedMedicines && msg.structured.suggestedMedicines.length > 0 && (
-                    <div className="rounded-2xl border border-[#dce6df] bg-[#f6faf7] p-4 sm:p-5 space-y-4">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Pill className="w-5 h-5 text-[#15803d]" />
-                          <h3 className="text-sm sm:text-base font-semibold text-[#0e3a20]">
-                            {text.medicines}
-                          </h3>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('reminders')}
-                          className="text-xs font-semibold text-[#15803d] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <CalendarClock className="w-3.5 h-3.5" />
-                          <span>{text.viewSchedule}</span>
-                        </button>
-                      </div>
-
-                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                        <p className="leading-relaxed">
-                          {text.doctorFirst}
-                        </p>
-                      </div>
-
-                      <div className="space-y-3">
-                        {msg.structured.suggestedMedicines.map((med, mi) => {
-                          const medKey = `${idx}:${mi}`;
-                          const isAdded = Boolean(addedMedKeys[medKey]);
-                          const isDraftOpen = medDraft?.key === medKey;
-                          return (
-                            <div
-                              key={medKey}
-                              className="rounded-xl bg-white border border-[#dce6df] p-4 space-y-3"
-                            >
-                              <div className="flex flex-wrap items-start justify-between gap-3">
-                                <div className="min-w-0 space-y-1">
-                                  <p className="text-sm sm:text-base font-semibold text-[#0e3a20]">
-                                    {med.name} {med.strength}
-                                    <span className="ml-2 text-xs font-medium text-[#4b6353]">
-                                      · {med.otcOrRx === 'OTC' ? 'OTC' : text.prescriptionOnly} · {med.system}
-                                      {med.referenceMatched ? ' · Svayu Ref' : ''}
-                                    </span>
-                                  </p>
-                                  {med.genericName && (
-                                    <p className="text-xs text-[#4b6353]">{text.generic}: {med.genericName}</p>
-                                  )}
-                                  <p className="text-xs text-[#112217] tabular-nums">
-                                    {med.medicineType} · {notifCopy.foodTiming[med.foodTiming]} ·{' '}
-                                    <strong>{text.doseByDoctor}</strong>
-                                  </p>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => (isDraftOpen ? setMedDraft(null) : openMedDraft(medKey, med))}
-                                  className={`min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                                    isAdded
-                                      ? 'bg-[#dcfce7] text-[#15803d] border border-[#15803d]/30'
-                                      : 'bg-[#15803d] text-white hover:bg-[#166534]'
-                                  }`}
-                                >
-                                  {isAdded ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                                  <span>{isAdded ? text.added : text.addToSchedule}</span>
-                                </button>
-                              </div>
-
-                              <div className="text-xs text-[#4b6353] space-y-1">
-                                <p>
-                                  <span className="font-medium text-[#112217]">{text.whySuggested}</span> {med.purpose}
-                                </p>
-                                <p>
-                                  <span className="font-medium text-[#112217]">{text.precautions}</span> {med.precautions}
-                                </p>
-                                <p className="text-amber-800 font-medium">{med.consultDoctorNote}</p>
-                              </div>
-
-                              {isDraftOpen && medDraft && (
-                                <div className="pt-3 border-t border-[#dce6df] space-y-3">
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                                    <div>
-                                      <label className="block text-xs text-[#4b6353] mb-1">Dose</label>
-                                      <input
-                                        type="text"
-                                        value={medDraft.prescribedDose}
-                                        placeholder="As your doctor wrote it"
-                                        onChange={(e) => setMedDraft({ ...medDraft, prescribedDose: e.target.value })}
-                                        className="w-full min-h-[40px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-xs sm:text-sm"
-                                      />
-                                    </div>
-                                    <div>
-                                      <label className="block text-xs text-[#4b6353] mb-1">Food Timing</label>
-                                      <select
-                                        value={medDraft.foodTiming}
-                                        onChange={(e) =>
-                                          setMedDraft({
-                                            ...medDraft,
-                                            foodTiming: e.target.value as MedScheduleDraft['foodTiming'],
-                                          })
-                                        }
-                                        className="w-full min-h-[40px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-xs sm:text-sm"
-                                      >
-                                        <option value="before_food">Before food</option>
-                                        <option value="after_food">After food</option>
-                                        <option value="with_food">With food</option>
-                                      </select>
-                                    </div>
-                                    <div>
-                                      <label className="block text-xs text-[#4b6353] mb-1">Start Date</label>
-                                      <input
-                                        type="date"
-                                        value={medDraft.startDate}
-                                        onChange={(e) => setMedDraft({ ...medDraft, startDate: e.target.value })}
-                                        className="w-full min-h-[40px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-xs sm:text-sm tabular-nums"
-                                      />
-                                    </div>
-                                    <div>
-                                      <label className="block text-xs text-[#4b6353] mb-1">End Date (optional)</label>
-                                      <input
-                                        type="date"
-                                        value={medDraft.endDate}
-                                        onChange={(e) => setMedDraft({ ...medDraft, endDate: e.target.value })}
-                                        className="w-full min-h-[40px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-xs sm:text-sm tabular-nums"
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <div className="space-y-1.5">
-                                    <p className="text-xs text-[#4b6353]">Reminder Times (will alert at these exact times)</p>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      {medDraft.reminderTimes.map((time, ti) => (
-                                        <div
-                                          key={ti}
-                                          className="inline-flex items-center gap-1 rounded-xl border border-[#dce6df] bg-[#f6faf7] px-2 py-1"
-                                        >
-                                          <input
-                                            type="time"
-                                            value={time}
-                                            onChange={(e) => {
-                                              const next = [...medDraft.reminderTimes];
-                                              next[ti] = e.target.value;
-                                              setMedDraft({ ...medDraft, reminderTimes: next });
-                                            }}
-                                            className="min-h-[32px] bg-transparent text-xs sm:text-sm tabular-nums outline-none"
-                                          />
-                                          {medDraft.reminderTimes.length > 1 && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setMedDraft({
-                                                  ...medDraft,
-                                                  reminderTimes: medDraft.reminderTimes.filter((_, j) => j !== ti),
-                                                })
-                                              }
-                                              className="p-1 text-[#4b6353] hover:text-red-700 cursor-pointer"
-                                              aria-label="Remove time"
-                                            >
-                                              <X className="w-3.5 h-3.5" />
-                                            </button>
-                                          )}
-                                        </div>
-                                      ))}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setMedDraft({ ...medDraft, reminderTimes: [...medDraft.reminderTimes, '14:00'] })
-                                        }
-                                        className="min-h-[36px] px-3 rounded-xl border border-dashed border-[#15803d]/50 text-xs font-medium text-[#15803d] inline-flex items-center gap-1 cursor-pointer"
-                                      >
-                                        <Plus className="w-3.5 h-3.5" /> Add Time
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  <label className="flex items-start gap-2.5 text-xs text-[#112217] cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={medDraft.doctorConfirmed}
-                                      onChange={(e) => setMedDraft({ ...medDraft, doctorConfirmed: e.target.checked })}
-                                      className="mt-0.5 w-4 h-4 accent-[#15803d]"
-                                    />
-                                    <span>
-                                      I understand I should consult a qualified doctor first before taking{' '}
-                                      <strong>{med.name}</strong>.
-                                    </span>
-                                  </label>
-
-                                  <div className="flex flex-wrap items-center justify-end gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setMedDraft(null)}
-                                      className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-xs font-medium text-[#4b6353] cursor-pointer"
-                                    >
-                                      Cancel
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={!medDraft.doctorConfirmed || savingMedKey === medKey}
-                                      onClick={saveMedDraft}
-                                      className="min-h-[40px] px-5 rounded-xl bg-[#15803d] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                                    >
-                                      {savingMedKey === medKey ? (
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                      ) : (
-                                        <CalendarClock className="w-3.5 h-3.5" />
-                                      )}
-                                      <span>Confirm & Save to Schedule</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Food & Nutrition Suggestions (Grounded on Indian Food Database) */}
-                  {msg.structured.suggestedNutrition &&
-                    msg.structured.suggestedNutrition.meals &&
-                    msg.structured.suggestedNutrition.meals.length > 0 && (
-                      <div className="rounded-2xl border border-[#dce6df] bg-[#f6faf7] p-4 sm:p-5 space-y-4">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <Utensils className="w-5 h-5 text-[#15803d]" />
-                              <h3 className="text-sm sm:text-base font-semibold text-[#0e3a20]">
-                                {text.food}
-                              </h3>
-                            </div>
-                            {msg.structured.suggestedNutrition.summary && (
-                              <p className="mt-1 text-xs text-[#4b6353] max-w-2xl">
-                                {msg.structured.suggestedNutrition.summary}
-                              </p>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            disabled={savingMealKey === `all:${idx}`}
-                            onClick={() => applyNutritionMeals(idx, msg.structured!.suggestedNutrition.meals)}
-                            className="min-h-[42px] px-4 rounded-xl bg-[#15803d] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 hover:bg-[#166534] disabled:opacity-50 shrink-0 cursor-pointer"
-                          >
-                            {savingMealKey === `all:${idx}` ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <CalendarClock className="w-4 h-4" />
-                            )}
-                            <span>{text.addAllMeals}</span>
-                          </button>
-                        </div>
-
-                        {msg.structured.suggestedNutrition.avoidFoods.length > 0 && (
-                          <p className="text-xs text-red-800 bg-red-50/70 border border-red-200/70 rounded-xl px-3 py-2">
-                            <strong>{text.avoidFoods}</strong>{' '}
-                            {msg.structured.suggestedNutrition.avoidFoods.join(' · ')}
-                          </p>
-                        )}
-
-                        <div className="divide-y divide-[#dce6df] rounded-xl bg-white border border-[#dce6df] overflow-hidden">
-                          {msg.structured.suggestedNutrition.meals.map((meal) => {
-                            const mealKey = `${idx}:${meal.mealType}`;
-                            const isAdded = Boolean(addedMealKeys[mealKey]);
-                            return (
-                              <div
-                                key={mealKey}
-                                className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3"
-                              >
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <p className="text-sm font-semibold text-[#0e3a20]">
-                                    <span className="tabular-nums text-[#15803d] mr-2">{meal.suggestedTime}</span>
-                                    {MEAL_LABELS[language]?.[meal.mealType] || meal.mealType}
-                                  </p>
-                                  <p className="text-sm text-[#112217]">{meal.foodName}</p>
-                                  <p className="text-xs text-[#4b6353]">
-                                    {meal.keyNutrients ? `${meal.keyNutrients} · ` : ''}
-                                    {meal.reason}
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={savingMealKey === mealKey}
-                                  onClick={() => applyNutritionMeals(idx, [meal], mealKey)}
-                                  className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                                    isAdded
-                                      ? 'bg-[#dcfce7] text-[#15803d] border border-[#15803d]/30'
-                                      : 'bg-white text-[#15803d] border border-[#15803d]/40 hover:bg-[#f0fdf4]'
-                                  }`}
-                                >
-                                  {savingMealKey === mealKey ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : isAdded ? (
-                                    <Check className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Plus className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>{isAdded ? text.added : text.addMeal}</span>
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                  <SourceList sources={msg.structured.sources ?? []} language={language} />
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <div className="text-sm text-[#112217]">
-                      <span className="text-[#4b6353]">{text.tests}</span>{' '}
-                      {msg.structured.recommendedTests.join(' · ') || text.askDoctor}
-                      <br />
-                      <span className="text-[#4b6353]">{text.specialist}</span>{' '}
-                      <strong className="text-[#0e3a20]">{msg.structured.recommendedSpecialist}</strong>
-                    </div>
-                    {msg.structured.recommendedSpecialist && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('hospitals', msg.structured?.recommendedSpecialist)}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-[#15803d] text-white text-sm font-medium inline-flex items-center gap-2 hover:bg-[#166534] cursor-pointer"
-                      >
-                        <Building2 className="w-4 h-4" />
-                        <span>{text.findHospitals}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {msg.structured.uncertainty && (
-                    <p className="text-sm text-[#112217]">
-                      <span className="font-semibold">{text.uncertainty}</span> {msg.structured.uncertainty}
-                    </p>
-                  )}
-                  <p className="text-xs text-[#4b6353]">{msg.structured.disclaimer}</p>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Input Bar with Big Voice Button */}
-      <section className="rounded-2xl bg-white border border-[#dce6df] p-4 space-y-3">
-        {actionBanner && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#15803d] bg-[#f0fdf4] border border-[#15803d]/30 rounded-xl px-3.5 py-2.5">
-            <span>{actionBanner.text}</span>
-            {actionBanner.goReminders && (
-              <button
-                type="button"
-                onClick={() => onNavigate('reminders')}
-                className="min-h-[34px] px-3 rounded-lg bg-[#15803d] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-              >
-                <CalendarClock className="w-3.5 h-3.5" />
-                <span>Open Reminders</span>
-              </button>
-            )}
-          </div>
-        )}
-        {error && (
-          <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-            {error}
-          </p>
-        )}
-        {photo && (
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-[#f0fdf4] border border-[#dce6df] px-3 py-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <img src={photo.base64} alt="Attached symptom preview" className="w-10 h-10 rounded-lg object-cover shrink-0" />
-              <span className="text-xs font-medium text-[#0e3a20] truncate">{photo.name}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPhoto(null)}
-              aria-label="Remove attached photo"
-              className="p-1.5 text-[#4b6353] hover:text-red-600 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-        <textarea
-          rows={2}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              sendMessage(false);
-            }
+      {drawerOpen && <div className="fixed inset-0 z-50 bg-black/50 xl:hidden" onClick={closeDetails} />}
+      <aside
+        aria-label={text.panelTitle}
+        className={`${
+          drawerOpen
+            ? 'fixed inset-x-0 bottom-0 z-50 flex h-[88dvh] sm:inset-y-0 sm:left-auto sm:right-0 sm:h-dvh sm:w-[420px]'
+            : 'hidden'
+        } ${panelOpen ? 'xl:sticky xl:inset-auto xl:top-0 xl:z-auto xl:flex xl:h-dvh xl:w-[360px] xl:shrink-0 xl:py-4' : 'xl:hidden'}`}
+      >
+        <HealthDetailsPanel
+          language={language}
+          details={details}
+          data={data}
+          busy={Boolean(loading) || voice.phase === 'listening'}
+          onChange={(change) => setDetails((d) => ({ ...d, ...change }))}
+          onClear={() => {
+            setDetails(NO_DETAILS);
+            setConfirmed(null);
           }}
-          placeholder={t.assistant.placeholder}
-          className="w-full rounded-xl border border-[#dce6df] bg-[#f6faf7] p-3 text-sm sm:text-base focus:outline-none focus:border-[#15803d] resize-none"
+          onAsk={askWithDetails}
+          onClose={closeDetails}
+          onEditProfile={() => onNavigate('profile')}
         />
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleVoice}
-              className={`min-h-[48px] px-5 py-2.5 rounded-xl font-medium text-sm inline-flex items-center gap-2 border transition-colors cursor-pointer ${
-                listening
-                  ? 'bg-red-600 text-white border-red-600'
-                  : 'bg-[#f0fdf4] text-[#15803d] border-[#15803d]/30 hover:bg-[#dcfce7]'
-              }`}
-            >
-              {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-              <span>{listening ? t.listening : t.speak}</span>
-            </button>
-
-            <label className="min-h-[48px] px-4 py-2.5 rounded-xl font-medium text-sm inline-flex items-center gap-2 border border-[#dce6df] bg-white text-[#112217] hover:bg-[#f0fdf4] transition-colors cursor-pointer">
-              <Camera className="w-5 h-5 text-[#15803d]" />
-              <span>Photo</span>
-              <input type="file" accept="image/*" onChange={handlePhotoSelect} className="hidden" />
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={loading || (!input.trim() && !photo)}
-              onClick={() => sendMessage(false, undefined, true)}
-              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#f0fdf4] border border-[#15803d] text-[#15803d] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#dcfce7] disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <Volume2 className="w-5 h-5" />
-              <span>{speakUi.sendSpeak}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={loading || (!input.trim() && !photo)}
-              onClick={() => sendMessage(false)}
-              className="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#15803d] text-white font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#166534] disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              <span>{t.assistant.send}</span>
-            </button>
-          </div>
-        </div>
-        <p className="text-xs text-[#4b6353]">{t.assistant.notDiagnosis}</p>
-      </section>
+      </aside>
     </div>
   );
 }

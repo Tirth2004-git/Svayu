@@ -1,24 +1,25 @@
 import { z } from 'zod';
 import { emailLookup, findRecords, load } from '../repositories/records.ts';
 import type { UserAccount } from '../types.ts';
-import { emailConfigured, sendEmail } from '../utils/email.ts';
+import { checkEmailAvailable, COOLDOWN_MS, sendEmail } from '../utils/email.ts';
+import { resetEmail } from '../utils/emailTemplates.ts';
 import { HttpError } from '../utils/http.ts';
 import { makeId } from '../utils/ids.ts';
-import { otpConsoleLogEnabled } from '../config.ts';
 import type { registerAccountSchema, resetPasswordSchema, signInSchema } from '../validators/auth.ts';
 import { addAuditLog } from './audit.ts';
 import {
   hashPassword,
   needsNewHash,
   passwordMatches,
+  RESET_MS,
   signResetToken,
-  signToken,
   verifyResetToken,
   verifyToken,
 } from './auth.ts';
 import { defaultProfile } from './patientDefaults.ts';
-import { sessionEnded } from './sessions.ts';
+import { forgetSessions, openSession, sessionEnded } from './sessions.ts';
 import { isTestAdminEmail } from './testAdmin.ts';
+import { twoFactorOn, useCode } from './twoFactor.ts';
 
 /** The account a session belongs to, read again each time so that a change to it counts at once. */
 export async function accountOf(token: string): Promise<UserAccount | null> {
@@ -32,12 +33,16 @@ export async function accountOf(token: string): Promise<UserAccount | null> {
   return (user.sessionVersion ?? 0) === claims.sessionVersion ? user : null;
 }
 
-const sessionFor = ({ id, name, email, role, sessionVersion }: UserAccount) => ({
-  token: signToken({ userId: id, role, sessionVersion: sessionVersion ?? 0 }),
-  user: { id, name, email, role },
-});
+async function sessionFor(user: UserAccount, device: string) {
+  const { id, name, email, role } = user;
+  return { token: await openSession(user, device), user: { id, name, email, role } };
+}
 
-export async function registerAccount(input: z.infer<typeof registerAccountSchema>) {
+type Registration = z.infer<typeof registerAccountSchema>;
+export type NewAccount = Omit<Registration, 'password'> & { passwordHash: string; passwordSalt: string };
+
+/** Refuses an address that is taken, and a doctor without a registration number. */
+export async function checkNewAccount(input: Pick<Registration, 'email' | 'role' | 'registrationNumber'>) {
   const email = input.email.toLowerCase();
   const store = await load({ users: { where: { emailLookup: emailLookup(email) } } }, [
     'patientProfiles',
@@ -46,31 +51,45 @@ export async function registerAccount(input: z.infer<typeof registerAccountSchem
   if (store.users.length > 0 || isTestAdminEmail(email)) {
     throw new HttpError(409, 'An account with this email already exists.');
   }
-  const isDoctor = input.role === 'doctor';
-  if (isDoctor && !input.registrationNumber) {
+  if (input.role === 'doctor' && !input.registrationNumber) {
     throw new HttpError(400, 'Please enter your medical council registration number.');
   }
-  const { hash, salt } = await hashPassword(input.password);
+  return store;
+}
+
+/** For a server without an email service. The address stays marked as not verified. */
+export async function registerAccount({ password, ...details }: Registration, device: string) {
+  await checkNewAccount(details);
+  const { hash, salt } = await hashPassword(password);
+  return createAccount({ ...details, passwordHash: hash, passwordSalt: salt }, device);
+}
+
+/** `emailVerifiedAt` is given only after a code sent to the address was checked. */
+export async function createAccount(input: NewAccount, device: string, emailVerifiedAt?: string) {
+  const email = input.email.toLowerCase();
+  const store = await checkNewAccount(input);
+  const isDoctor = input.role === 'doctor';
   const user: UserAccount = {
     id: makeId(isDoctor ? 'doc' : 'pat'),
     email,
     name: input.name.trim(),
     role: input.role,
     accountStatus: 'active',
-    passwordHash: hash,
-    passwordSalt: salt,
+    passwordHash: input.passwordHash,
+    passwordSalt: input.passwordSalt,
     createdAt: new Date().toISOString(),
+    ...(emailVerifiedAt ? { emailVerifiedAt } : {}),
     // Doctors can sign in straight away but see nothing until an admin approves them
-    ...(isDoctor ? { doctorStatus: 'pending' as const, registrationNumber: input.registrationNumber } : {}),
+    ...(isDoctor ? { doctorStatus: 'pending' as const, registrationNumber: input.registrationNumber, specialization: input.specialization || undefined } : {}),
   };
   store.users.push(user);
   if (!isDoctor) store.patientProfiles[user.id] = { ...defaultProfile(user.id), fullName: user.name };
   addAuditLog(store, user.role, user.name, 'REGISTER', user.id, `Created ${user.role} account`);
   await store.save();
-  return sessionFor(user);
+  return sessionFor(user, device);
 }
 
-export async function signIn(input: z.infer<typeof signInSchema>) {
+export async function signIn(input: z.infer<typeof signInSchema>, device: string) {
   const store = await load({ users: { where: { emailLookup: emailLookup(input.email) } } }, ['auditLogs']);
   const user = store.users[0];
   if (!(await passwordMatches(user, input.password))) {
@@ -81,20 +100,28 @@ export async function signIn(input: z.infer<typeof signInSchema>) {
     throw new HttpError(401, 'Invalid email or password.');
   }
   if (user.accountStatus === 'disabled') throw new HttpError(403, 'This account has been disabled.');
+  if (twoFactorOn(user)) {
+    if (!input.code) return { twoFactorRequired: true as const };
+    if (!useCode(user, input.code)) {
+      addAuditLog(store, user.role, user.name, 'LOGIN_FAILED', user.id, 'Wrong two-step code', { outcome: 'refused' });
+      await store.save();
+      throw new HttpError(401, 'That code is not correct.');
+    }
+  }
   if (needsNewHash(user.passwordHash)) {
     const { hash, salt } = await hashPassword(input.password);
     Object.assign(user, { passwordHash: hash, passwordSalt: salt });
   }
   addAuditLog(store, user.role, user.name, 'LOGIN', user.id, 'User signed in', { actorId: user.id });
   await store.save();
-  return sessionFor(user);
+  return sessionFor(user, device);
 }
 
 /** The link is built from APP_URL only. A request's own host name could be chosen by an attacker. */
-export function checkRecoveryAvailable(): void {
-  if (!process.env.APP_URL?.trim() || !(emailConfigured() || otpConsoleLogEnabled())) {
-    throw new HttpError(503, 'Password recovery by email is not set up on the server yet.');
-  }
+export async function checkRecoveryAvailable(): Promise<void> {
+  const notSetUp = 'Password recovery by email is not set up on the server yet.';
+  if (!process.env.APP_URL?.trim()) throw new HttpError(503, notSetUp);
+  await checkEmailAvailable(notSetUp);
 }
 
 /** Runs after the answer has been sent, so neither its result nor its timing shows who has an account. */
@@ -102,17 +129,18 @@ export async function sendResetLink(email: string): Promise<void> {
   const store = await load({ users: { where: { emailLookup: emailLookup(email) } } }, ['auditLogs']);
   const user = store.users[0];
   if (!user || user.accountStatus === 'disabled') return;
+  // One email a minute. Nobody is told, because the answer must not show that the account exists
+  if (user.resetSentAt && Date.parse(user.resetSentAt) > Date.now() - COOLDOWN_MS) return;
+  user.resetSentAt = new Date().toISOString();
   const token = signResetToken(user.id, user.sessionVersion ?? 0);
   // After "#", so that the token is never sent to a server or written to a log
   const link = `${new URL(process.env.APP_URL!.trim()).origin}/#reset=${token}`;
   addAuditLog(store, user.role, user.name, 'PASSWORD_RESET_REQUESTED', user.id, 'Sent a reset link');
   await store.save();
-  if (!emailConfigured()) return console.log(`[Svayu dev reset link] ${link}`);
-  await sendEmail(
-    user.email,
-    'Reset your Svayu password',
-    `Open this link within 30 minutes to choose a new password:\n\n${link}\n\nIf you did not ask for this, ignore this email. Your password stays the same.`,
-  );
+  if ((await sendEmail(user.email, resetEmail(link, RESET_MS), `[Svayu dev reset link] ${link}`)) === 'failed') {
+    delete user.resetSentAt; // It never went out, so asking again need not wait
+    await store.save();
+  }
 }
 
 /** Also ends every session of the account, in case someone else was using it. */
@@ -126,9 +154,11 @@ export async function resetPassword(input: z.infer<typeof resetPasswordSchema>) 
   }
   const { hash, salt } = await hashPassword(input.password);
   Object.assign(user, { passwordHash: hash, passwordSalt: salt, sessionVersion: version + 1 });
+  delete user.resetSentAt;
   addAuditLog(store, user.role, user.name, 'PASSWORD_RESET', user.id, 'Password changed, all sessions ended', {
     actorId: user.id,
   });
   await store.save();
+  await forgetSessions(user.id);
   return { ok: true };
 }

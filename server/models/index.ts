@@ -1,6 +1,7 @@
 export { AuditLog } from './AuditLog.ts';
 export { DoctorGrant, DoctorSummary } from './DoctorSummary.ts';
 export { FamilyDelivery, FamilyDevice, FamilyDoseLog, FamilyMedicine, FamilyMember } from './FamilyMember.ts';
+export { EmailCount, PendingRegistration } from './EmailCode.ts';
 export { EndedSession } from './EndedSession.ts';
 export { Hospital } from './Hospital.ts';
 export { MedicalReport } from './MedicalReport.ts';
@@ -14,5 +15,6 @@ export { Recipe } from './Recipe.ts';
 export { DietReminder, DietReminderLog, NotificationPreference, WaterConfig, WaterLog } from './Reminder.ts';
 export { SymptomRecord, TimelineEvent } from './Timeline.ts';
 export { FileDeletion, MigratedRecord, Setting, Upload } from './Upload.ts';
+export { Session } from './Session.ts';
 export { User } from './User.ts';
 export { Vital } from './Vital.ts';

@@ -30,9 +30,9 @@ with `/api`. An error is `{ "error": "message" }`.
 | --- | --- | --- |
 | GET | `/patient/dashboard` | Everything the home screen needs |
 | GET | `/patient/records/:kind` | **New.** One list in pages: `page`, `limit` |
-| PUT | `/patient/profile` | Also holds the doctor and report sharing consents |
-| DELETE | `/patient/data` | Erases the account, records and files |
-| GET, POST, DELETE | `/patient/doctors`, `/patient/doctors/:doctorId` | Doctors allowed to see the records |
+| PUT | `/patient/profile` | Also holds the five sharing consents. See [PROFILE_PRIVACY_ACCOUNT.md](PROFILE_PRIVACY_ACCOUNT.md), also for `/account` and `/locations` |
+| DELETE | `/patient/data` | Erases the account, records and files. Needs the password and the word DELETE |
+| GET, POST, PATCH, DELETE | `/patient/doctors`, `/patient/doctors/:doctorId` | Doctors allowed to see the records, and what each may see |
 | POST, DELETE | `/vitals`, `/vitals/:id` | |
 | POST, PUT, PATCH, DELETE | `/medicines`, `/medicines/:id` | |
 | POST | `/medicines/log` | One answer per medicine, date and time |
@@ -48,6 +48,10 @@ with `/api`. An error is `{ "error": "message" }`.
 
 `POST /ai/assistant`, `/ai/tts`, `/ai/report-analyze`, `/ai/prescription-scan`, `/ai/medicine-info`, `/ai/food-analyze`,
 `/ai/diet-plan`, `/ai/vitals-analysis`, `/ai/doctor-summary`
+
+`/ai/assistant` also takes `severityScore` (1 to 10). A body part or severity that is left out stays "not given". It returns
+`recordId` when the consultation was saved, and `PUT /patient/symptoms/:id/feedback` with `{ helpful: true | false | null }`
+keeps the patient's opinion of it.
 
 `/ai/assistant` and `/ai/vitals-analysis` now also return `sources`: `{ title, publisher, url, ... }`. In suggested
 medicines, `strength`, `typicalDose` and `reminderTimes` are always empty, because only a doctor decides them.

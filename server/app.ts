@@ -4,12 +4,14 @@ import { getPatientId, guardApi } from './middleware/auth.ts';
 import { aiFileLimit, aiLimit, apiLimit, uploadLimit } from './middleware/limits.ts';
 import { logRequests, noStore, sameSiteOnly, securityHeaders } from './middleware/security.ts';
 import { createPushRouter } from './push.ts';
+import accountRoutes from './routes/account.ts';
 import adminRoutes from './routes/admin.ts';
 import assistantRoutes from './routes/assistant.ts';
 import authRoutes from './routes/auth.ts';
 import doctorRoutes from './routes/doctor.ts';
 import hospitalRoutes from './routes/hospitals.ts';
 import knowledgeRoutes from './routes/knowledge.ts';
+import locationRoutes from './routes/locations.ts';
 import medicineRoutes from './routes/medicines.ts';
 import nutritionRoutes from './routes/nutrition.ts';
 import patientRoutes from './routes/patient.ts';
@@ -36,6 +38,8 @@ export function createApp(): express.Express {
     systemRoutes,
     authRoutes,
     patientRoutes,
+    accountRoutes,
+    locationRoutes,
     assistantRoutes,
     reportRoutes,
     knowledgeRoutes,

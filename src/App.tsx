@@ -19,7 +19,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AssistantView } from './components/AssistantView';
 import { AdminView, DoctorView } from './components/DoctorAdminViews';
 import { FamilyView } from './components/FamilyView';
@@ -30,6 +30,7 @@ import { MedicinesView } from './components/MedicinesView';
 import { NutritionView } from './components/NutritionView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ProfileView } from './components/ProfileView';
+import { DANGER, Modal, SECONDARY } from './components/profile/ui';
 import { RemindersView } from './components/RemindersView';
 import { ReportsView } from './components/ReportsView';
 import { ResetPasswordView } from './components/ResetPasswordView';
@@ -50,14 +51,15 @@ import {
 } from './lib/api';
 import { LANGUAGES, STATUS_TEXT, T } from './lib/i18n';
 import { NOTIF_TEXT } from './lib/notifications';
+import { PROFILE_TEXT } from './lib/profileI18n';
 import type { AuthUser, DashboardPayload, Language, NavSection } from './types';
 
 const EMPTY_DATA: DashboardPayload = {
   profile: {
     id: '',
     fullName: '',
-    age: 34,
-    sex: 'male',
+    age: 0,
+    sex: '',
     bloodGroup: '',
     district: 'Ahmedabad',
     phone: '',
@@ -66,9 +68,9 @@ const EMPTY_DATA: DashboardPayload = {
     allergies: [],
     existingConditions: [],
     emergencyContactName: '',
-    emergencyContactPhone: '108',
-    doctorAccessConsent: true,
-    shareReportsConsent: true,
+    emergencyContactPhone: '',
+    doctorAccessConsent: false,
+    shareReportsConsent: false,
     analyticsConsent: false,
     language: 'en',
     updatedAt: '',
@@ -162,7 +164,8 @@ export default function App() {
       // storage unavailable
     }
   }, []);
-  const [active, setActive] = useState<NavSection>('home');
+  // The link in a family invitation email ends in #family
+  const [active, setActive] = useState<NavSection>(() => (window.location.hash === '#family' ? 'family' : 'home'));
   const [hospitalSpecialtyHint, setHospitalSpecialtyHint] = useState('all');
   const [libraryTopic, setLibraryTopic] = useState<string | undefined>();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -239,8 +242,20 @@ export default function App() {
 
   const alertCopy = NOTIF_TEXT[data.notificationPrefs?.language || language];
 
+  // Changes on the profile page that are not saved yet
+  const unsaved = useRef(false);
+  const setUnsaved = useCallback((dirty: boolean) => {
+    unsaved.current = dirty;
+  }, []);
+  const [leaveTo, setLeaveTo] = useState<{ section: NavSection; hint?: string } | null>(null);
+
   /** `hint` is a medical specialty for hospitals, or a topic for the library. */
   const navigate = (section: NavSection, hint?: string) => {
+    if (unsaved.current && section !== active) {
+      setDrawerOpen(false);
+      setLeaveTo({ section, hint });
+      return;
+    }
     if (section === 'library') setLibraryTopic(hint);
     else if (hint) setHospitalSpecialtyHint(hint);
     setActive(section);
@@ -349,7 +364,13 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
+        <main
+          className={
+            signedIn && active === 'assistant' && !resetToken
+              ? 'flex-1 w-full max-w-[1480px] mx-auto px-3 sm:px-5 lg:px-6 pb-[60px] lg:pb-0' // A conversation fills the window
+              : 'flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10'
+          }
+        >
           {loadError && (
             <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
               {loadError}
@@ -383,6 +404,7 @@ export default function App() {
             <AssistantView
               language={language}
               timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
+              data={data}
               onNavigate={navigate}
               onRefresh={loadDashboard}
             />
@@ -459,6 +481,7 @@ export default function App() {
                 setLoadError(message || '');
               }}
               onRefresh={loadDashboard}
+              onDirtyChange={setUnsaved}
             />
           )}
           {active === 'doctor' && <DoctorView />}
@@ -638,6 +661,26 @@ export default function App() {
             );
           })}
         </div>
+      )}
+
+      {leaveTo && (
+        <Modal title={PROFILE_TEXT[language].leaveTitle} onClose={() => setLeaveTo(null)}>
+          <p className="text-sm">{PROFILE_TEXT[language].leaveText}</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setLeaveTo(null)} className={SECONDARY}>{PROFILE_TEXT[language].stay}</button>
+            <button
+              type="button"
+              onClick={() => {
+                unsaved.current = false;
+                setLeaveTo(null);
+                navigate(leaveTo.section, leaveTo.hint);
+              }}
+              className={DANGER}
+            >
+              {PROFILE_TEXT[language].leave}
+            </button>
+          </div>
+        </Modal>
       )}
 
       <OfflineIndicator />

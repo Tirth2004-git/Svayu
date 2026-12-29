@@ -35,6 +35,8 @@ export const FAMILY_I18N: Record<
       skip: string;
       addMember: string;
       sendInvite: string;
+      sendCode: string;
+      resendInvite: string;
       verifyOtp: string;
       acceptInvite: string;
       declineInvite: string;
@@ -52,7 +54,7 @@ export const FAMILY_I18N: Record<
     labels: {
       name: string;
       relationship: string;
-      mobile: string;
+      email: string;
       role: string;
       enterOtp: string;
       medName: string;
@@ -84,11 +86,11 @@ export const FAMILY_I18N: Record<
   en: {
     title: 'Family Medicine Care',
     subtitle:
-      'Add family members with their mobile number, verify via OTP, and deliver medicine reminders directly to each member’s own phone with consent.',
+      'Add family members with their email address, verify with a code, and deliver medicine reminders directly to each member’s own phone with consent.',
     tabs: {
       dashboard: 'Family Dashboard',
       myPhone: 'My Phone Alerts',
-      invite: 'Add & OTP Verify',
+      invite: 'Add & Verify',
       medicines: 'Medicines',
       reports: 'Reports & Security',
     },
@@ -114,7 +116,9 @@ export const FAMILY_I18N: Record<
       snooze: 'Snooze',
       skip: 'Skip',
       addMember: 'Add Family Member',
-      sendInvite: 'Send Invite & OTP',
+      sendInvite: 'Send Invitation',
+      sendCode: 'Email me a code',
+      resendInvite: 'Send invitation again',
       verifyOtp: 'Verify OTP & Connect',
       acceptInvite: 'Accept Invitation',
       declineInvite: 'Decline',
@@ -132,7 +136,7 @@ export const FAMILY_I18N: Record<
     labels: {
       name: 'Full Name',
       relationship: 'Relationship (e.g., Mother, Father)',
-      mobile: 'Mobile Number (+91...)',
+      email: 'Email address',
       role: 'Access Role',
       enterOtp: '6-Digit OTP',
       medName: 'Medicine Name',
@@ -153,7 +157,7 @@ export const FAMILY_I18N: Record<
       shareReports: 'Allow authorized caregivers to view adherence reports',
       missedAlerts: 'Send missed-dose alerts to caregivers',
       aiSafetyNote: 'Safety rule: AI never changes prescribed medicine doses. Always follow your doctor.',
-      noMembers: 'No family members connected yet. Tap "Add & OTP Verify" to invite someone.',
+      noMembers: 'No family members connected yet. Tap "Add & Verify" to invite someone.',
       noSchedule: 'No medicines scheduled for today yet.',
       connectedDevices: 'Registered Phones',
       deliveryHistory: 'Notification Delivery History',
@@ -163,7 +167,7 @@ export const FAMILY_I18N: Record<
   gu: {
     title: 'પરિવાર દવા વ્યવસ્થાપન',
     subtitle:
-      'મોબાઇલ નંબરથી પરિવારના સભ્યોને ઉમેરો, OTP ચકાસો અને દરેક સભ્યના પોતાના ફોન પર દવાના રિમાઇન્ડર મોકલો.',
+      'ઇમેઇલથી પરિવારના સભ્યોને ઉમેરો, કોડ ચકાસો અને દરેક સભ્યના પોતાના ફોન પર દવાના રિમાઇન્ડર મોકલો.',
     tabs: {
       dashboard: 'પરિવાર ડેશબોર્ડ',
       myPhone: 'મારા ફોનના એલર્ટ',
@@ -193,7 +197,9 @@ export const FAMILY_I18N: Record<
       snooze: 'થોડી વાર પછી',
       skip: 'છોડો',
       addMember: 'સભ્ય ઉમેરો',
-      sendInvite: 'આમંત્રણ અને OTP મોકલો',
+      sendInvite: 'આમંત્રણ મોકલો',
+      sendCode: 'ઇમેઇલથી કોડ મોકલો',
+      resendInvite: 'આમંત્રણ ફરી મોકલો',
       verifyOtp: 'OTP ચકાસો અને જોડો',
       acceptInvite: 'આમંત્રણ સ્વીકારો',
       declineInvite: 'નકારો',
@@ -211,7 +217,7 @@ export const FAMILY_I18N: Record<
     labels: {
       name: 'પૂરું નામ',
       relationship: 'સંબંધ (દા.ત., માતા, પિતા)',
-      mobile: 'મોબાઇલ નંબર (+91...)',
+      email: 'ઇમેઇલ સરનામું',
       role: 'ભૂમિકા (Role)',
       enterOtp: '6-અંકનો OTP',
       medName: 'દવાનું નામ',
@@ -242,7 +248,7 @@ export const FAMILY_I18N: Record<
   hi: {
     title: 'परिवार दवा प्रबंधन',
     subtitle:
-      'मोबाइल नंबर से परिवार के सदस्यों को जोड़ें, OTP सत्यापित करें और हर सदस्य के अपने फ़ोन पर सहमति के साथ दवा रिमाइंडर भेजें।',
+      'ईमेल से परिवार के सदस्यों को जोड़ें, कोड सत्यापित करें और हर सदस्य के अपने फ़ोन पर सहमति के साथ दवा रिमाइंडर भेजें।',
     tabs: {
       dashboard: 'परिवार डैशबोर्ड',
       myPhone: 'मेरे फ़ोन अलर्ट',
@@ -272,7 +278,9 @@ export const FAMILY_I18N: Record<
       snooze: 'बाद में याद दिलाएं',
       skip: 'छोड़ें',
       addMember: 'सदस्य जोड़ें',
-      sendInvite: 'आमंत्रण व OTP भेजें',
+      sendInvite: 'आमंत्रण भेजें',
+      sendCode: 'ईमेल से कोड भेजें',
+      resendInvite: 'आमंत्रण फिर से भेजें',
       verifyOtp: 'OTP सत्यापित करें',
       acceptInvite: 'आमंत्रण स्वीकारें',
       declineInvite: 'अस्वीकार करें',
@@ -290,7 +298,7 @@ export const FAMILY_I18N: Record<
     labels: {
       name: 'पूरा नाम',
       relationship: 'रिश्ता (जैसे: माँ, पिता)',
-      mobile: 'मोबाइल नंबर (+91...)',
+      email: 'ईमेल पता',
       role: 'भूमिका (Role)',
       enterOtp: '6-अंकों का OTP',
       medName: 'दवा का नाम',
