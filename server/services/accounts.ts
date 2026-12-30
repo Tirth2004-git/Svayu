@@ -13,29 +13,48 @@ import {
   passwordMatches,
   RESET_MS,
   signResetToken,
+  signToken,
   verifyResetToken,
   verifyToken,
 } from './auth.ts';
 import { defaultProfile } from './patientDefaults.ts';
-import { forgetSessions, openSession, sessionEnded } from './sessions.ts';
-import { isTestAdminEmail } from './testAdmin.ts';
+import { audienceOf, isOfficialAdminEmail } from './roles.ts';
+import { accessExpiry, type Device, forgetSessions, openSession, sessionEnded, type SessionRecord } from './sessions.ts';
 import { twoFactorOn, useCode } from './twoFactor.ts';
 
 /** The account a session belongs to, read again each time so that a change to it counts at once. */
-export async function accountOf(token: string): Promise<UserAccount | null> {
-  const claims = verifyToken(token);
-  if (claims?.role !== 'patient' && claims?.role !== 'doctor') return null;
+export async function accountOf(token: string, options?: { evenExpired: boolean }): Promise<UserAccount | null> {
+  const claims = verifyToken(token, options);
+  if (!claims) return null;
   const [[user], ended] = await Promise.all([
-    findRecords('users', { _id: claims.userId, role: claims.role }),
+    findRecords('users', { _id: claims.userId }),
     sessionEnded(token),
   ]);
-  if (!user || ended || user.accountStatus === 'disabled') return null;
+  if (!user || ended || user.role !== claims.role || user.accountStatus === 'disabled') return null;
   return (user.sessionVersion ?? 0) === claims.sessionVersion ? user : null;
 }
 
-async function sessionFor(user: UserAccount, device: string) {
-  const { id, name, email, role } = user;
-  return { token: await openSession(user, device), user: { id, name, email, role } };
+/** What the person's own browser may know about the account. */
+export function publicUser({ id, name, email, role, doctorStatus }: UserAccount) {
+  return { id, name, email, role, ...(doctorStatus ? { doctorStatus } : {}) };
+}
+
+export const userToken = (user: UserAccount, session: SessionRecord) =>
+  signToken({
+    userId: user.id,
+    role: user.role,
+    sessionVersion: user.sessionVersion ?? 0,
+    sessionId: session._id,
+    exp: accessExpiry(session),
+  });
+
+/** `session` is for the cookie. The route takes it out of the answer. */
+export async function sessionFor(user: UserAccount, device: Device) {
+  const { record, opened } = await openSession(
+    { userId: user.id, audience: audienceOf(user.role), sessionVersion: user.sessionVersion ?? 0 },
+    device,
+  );
+  return { session: opened, token: userToken(user, record), user: publicUser(user) };
 }
 
 type Registration = z.infer<typeof registerAccountSchema>;
@@ -48,7 +67,7 @@ export async function checkNewAccount(input: Pick<Registration, 'email' | 'role'
     'patientProfiles',
     'auditLogs',
   ]);
-  if (store.users.length > 0 || isTestAdminEmail(email)) {
+  if (store.users.length > 0 || isOfficialAdminEmail(email)) {
     throw new HttpError(409, 'An account with this email already exists.');
   }
   if (input.role === 'doctor' && !input.registrationNumber) {
@@ -58,14 +77,14 @@ export async function checkNewAccount(input: Pick<Registration, 'email' | 'role'
 }
 
 /** For a server without an email service. The address stays marked as not verified. */
-export async function registerAccount({ password, ...details }: Registration, device: string) {
+export async function registerAccount({ password, ...details }: Registration, device: Device) {
   await checkNewAccount(details);
   const { hash, salt } = await hashPassword(password);
   return createAccount({ ...details, passwordHash: hash, passwordSalt: salt }, device);
 }
 
 /** `emailVerifiedAt` is given only after a code sent to the address was checked. */
-export async function createAccount(input: NewAccount, device: string, emailVerifiedAt?: string) {
+export async function createAccount(input: NewAccount, device: Device, emailVerifiedAt?: string) {
   const email = input.email.toLowerCase();
   const store = await checkNewAccount(input);
   const isDoctor = input.role === 'doctor';
@@ -73,7 +92,7 @@ export async function createAccount(input: NewAccount, device: string, emailVeri
     id: makeId(isDoctor ? 'doc' : 'pat'),
     email,
     name: input.name.trim(),
-    role: input.role,
+    role: isDoctor ? 'doctor' : 'user', // Written out, so that registering can never give another role
     accountStatus: 'active',
     passwordHash: input.passwordHash,
     passwordSalt: input.passwordSalt,
@@ -89,7 +108,7 @@ export async function createAccount(input: NewAccount, device: string, emailVeri
   return sessionFor(user, device);
 }
 
-export async function signIn(input: z.infer<typeof signInSchema>, device: string) {
+export async function signIn(input: z.infer<typeof signInSchema>, device: Device) {
   const store = await load({ users: { where: { emailLookup: emailLookup(input.email) } } }, ['auditLogs']);
   const user = store.users[0];
   if (!(await passwordMatches(user, input.password))) {

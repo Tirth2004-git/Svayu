@@ -1,5 +1,6 @@
 import express from 'express';
 import { SAMPLE_HOSPITAL_CSV } from '../csv.ts';
+import { requireSuperAdmin } from '../middleware/auth.ts';
 import { geminiHealth } from '../gemini/service.ts';
 import { loadOverview, listDoctorAccounts, reviewDoctor } from '../services/admin.ts';
 import {
@@ -28,11 +29,11 @@ import {
 
 const router = express.Router();
 export default router;
+router.use('/admin', requireSuperAdmin);
 
-/** guardApi lets only admins reach a path under /admin/. This says which one. */
+/** The signed-in Super Admin, for the audit log. */
 function adminOf(req: express.Request): Admin {
-  if (req.account?.role !== 'admin') throw new HttpError(403, 'This account is not allowed to use this feature.');
-  return req.account;
+  return req.account!; // requireSuperAdmin has checked it
 }
 
 function hospitalId(req: express.Request): string {

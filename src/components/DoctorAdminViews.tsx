@@ -1,24 +1,19 @@
-import { Download, FileSpreadsheet, Loader2, Lock, Plus, Stethoscope, Upload } from 'lucide-react';
+import { Download, FileSpreadsheet, Loader2, Plus, Stethoscope, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ApiError,
   apiFetch,
+  authorizedFetch,
   doctorFetch,
-  getAdminToken,
-  getDoctorToken,
-  setAdminToken,
-  signOutAdmin,
-  signOutDoctor,
-  setDoctorToken,
 } from '../lib/api';
-import type { AuditLog, DoctorPermissions, DoctorSummaryRecord, HospitalRecord, MedicalReport, MedicineItem, PatientProfile, VitalRecord } from '../types';
+import { STATUS_TEXT } from '../lib/i18n';
+import type { AuditLog, DoctorPermissions, DoctorSummaryRecord, HospitalRecord, Language, MedicalReport, MedicineItem, PatientProfile, VitalRecord } from '../types';
 import { OriginalFileButton } from './OriginalFileButton';
 import { AdminDoctorsPanel } from './AdminDoctorsPanel';
 import { CsvImportDialog, type CsvPreview, type CsvRequest } from './admin/CsvImportDialog';
 import { HospitalManager } from './admin/HospitalManager';
 import { type Notify, Toast } from './profile/ui';
 import { aboutPerson } from '../lib/person';
-import { SignInView } from './SignInView';
 
 interface DoctorPatientRecord {
   profile: Pick<PatientProfile, 'fullName' | 'age' | 'sex' | 'district' | 'allergies' | 'existingConditions'>;
@@ -44,8 +39,13 @@ function ReviewState({ reviewed, onReview }: { reviewed: boolean; onReview: () =
   );
 }
 
-export function DoctorView() {
-  const [signedIn, setSignedIn] = useState(() => getDoctorToken() !== null);
+interface AccountViewProps {
+  language: Language;
+  /** The message is shown above the sign-in form. */
+  onSignOut: (message?: string) => void;
+}
+
+export function DoctorView({ language, onSignOut }: AccountViewProps) {
   const [patients, setPatients] = useState<Array<{ id: string; fullName: string }> | null>(null);
   const [patientId, setPatientId] = useState('');
   const [data, setData] = useState<DoctorPatientRecord | null>(null);
@@ -55,27 +55,16 @@ export function DoctorView() {
   const [notes, setNotes] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
-  const signOut = () => {
-    signOutDoctor();
-    setSignedIn(false);
-    setPatients(null);
-    setPatientId('');
-    setData(null);
-    setError('');
-    setSavedMsg('');
-  };
-
   const fail = (err: unknown, fallback: string) => {
-    if (err instanceof ApiError && err.status === 401) signOut();
+    if (err instanceof ApiError && err.status === 401) return onSignOut(STATUS_TEXT[language].sessionEnded);
     setError(err instanceof Error ? err.message : fallback);
   };
 
   useEffect(() => {
-    if (!signedIn) return;
     doctorFetch<{ patients: Array<{ id: string; fullName: string }> }>('/api/doctor/patients')
       .then((res) => setPatients(res.patients))
       .catch((err) => fail(err, 'Could not load your patients'));
-  }, [signedIn]);
+  }, []);
 
   const openPatient = async (id: string) => {
     setPatientId(id);
@@ -131,24 +120,6 @@ export function DoctorView() {
 
   const notShared = Object.entries(data?.allowed ?? {}).flatMap(([kind, allowed]) => (allowed ? [] : [kind]));
 
-  if (!signedIn) {
-    return (
-      <div className="space-y-4">
-        {error && (
-          <p className="max-w-md mx-auto text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">{error}</p>
-        )}
-        <SignInView
-          role="doctor"
-          onSignedIn={(token) => {
-            setDoctorToken(token);
-            setError('');
-            setSignedIn(true);
-          }}
-        />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -160,7 +131,7 @@ export function DoctorView() {
         </div>
         <button
           type="button"
-          onClick={signOut}
+          onClick={() => onSignOut()}
           className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
         >
           Sign Out
@@ -324,11 +295,8 @@ interface CsvImportResult {
   totalHospitals: number;
 }
 
-export function AdminView() {
-  const [status, setStatus] = useState<{ claimed: boolean; envPasscodeConfigured: boolean; emailLogin?: boolean } | null>(null);
-  const [passcode, setPasscode] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+/** Shown to the Super Admin only. The server checks this again for every request. */
+export function AdminView({ language, onSignOut }: AccountViewProps) {
   const [error, setError] = useState('');
   const [overview, setOverview] = useState<{
     metrics: Record<string, number>;
@@ -357,60 +325,17 @@ export function AdminView() {
     try {
       const res = await apiFetch<NonNullable<typeof overview>>('/api/admin/overview', {}, true);
       setOverview(res);
+      setError('');
     } catch (err) {
-      // Only an ended session locks the console, not a lost connection
-      if (err instanceof ApiError && err.status === 401) {
-        setAdminToken(null);
-        setOverview(null);
-      }
+      // Only an ended session signs out, not a lost connection
+      if (err instanceof ApiError && err.status === 401) return onSignOut(STATUS_TEXT[language].sessionEnded);
       problem(err, 'Could not load the admin console');
     }
   };
 
   useEffect(() => {
-    apiFetch<NonNullable<typeof status>>('/api/admin/status')
-      .then((res) => setStatus(res))
-      .catch(() => {});
-    if (getAdminToken()) {
-      fetchOverview();
-    }
+    void fetchOverview();
   }, []);
-
-  const handleAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    try {
-      const endpoint = status && !status.claimed ? '/api/admin/claim' : '/api/admin/login';
-      const res = await apiFetch<{ token: string }>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ passcode }),
-      });
-      setAdminToken(res.token);
-      setPasscode('');
-      setStatus({ ...status, claimed: true, envPasscodeConfigured: Boolean(status?.envPasscodeConfigured) });
-      await fetchOverview();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Admin sign-in failed');
-    }
-  };
-
-  /** Shown only while the server offers it, for testing on one computer. */
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    try {
-      const res = await apiFetch<{ token: string; user: { role: string } }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      if (res.user.role !== 'admin') return setError('This is not an admin account.');
-      setAdminToken(res.token);
-      setPassword('');
-      await fetchOverview();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Admin sign-in failed');
-    }
-  };
 
   const addHospital = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -473,10 +398,7 @@ export function AdminView() {
   const downloadCsv = async (file: 'sample' | 'export') => {
     setCsvError('');
     try {
-      const token = getAdminToken();
-      const res = await fetch(`/api/admin/hospitals/${file}-csv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await authorizedFetch(`/api/admin/hospitals/${file}-csv`, {}, 'admin');
       if (!res.ok) throw new Error('Could not download the CSV file.');
       const blob = await res.blob(); // Not text(), which would drop the mark that tells Excel it is UTF-8
       const url = URL.createObjectURL(blob);
@@ -492,69 +414,29 @@ export function AdminView() {
     }
   };
 
+  if (!overview && error) {
+    return (
+      <div role="alert" className="max-w-md mx-auto mt-6 rounded-2xl bg-white border border-[#dce6df] p-6 space-y-4 text-sm">
+        <p className="text-red-700">{error}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setError('');
+            void fetchOverview();
+          }}
+          className="min-h-[44px] px-5 rounded-xl bg-[#15803d] text-white font-semibold cursor-pointer"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (!overview) {
     return (
-      <div className="max-w-md mx-auto mt-6 rounded-2xl bg-white border border-[#dce6df] p-6 space-y-4">
-        <div className="flex items-center gap-2 text-[#15803d]">
-          <Lock className="w-5 h-5" />
-          <h1 className="text-xl font-bold text-[#0e3a20]">Svayu Admin Console</h1>
-        </div>
-        <p className="text-sm text-[#4b6353]">
-          {status && !status.claimed
-            ? 'First-run setup: choose an admin passcode (10+ characters) to protect hospital verification and audit controls. Admins never have unrestricted access to private patient medical records.'
-            : 'Enter your admin passcode to verify Gujarat hospitals and view audited system metrics.'}
-        </p>
-        {error && (
-          <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{error}</p>
-        )}
-        {status?.emailLogin && (
-          <form onSubmit={handleEmailLogin} className="space-y-3 pb-4 border-b border-[#dce6df]">
-            <input
-              type="email"
-              required
-              autoComplete="username"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Admin email"
-              aria-label="Admin email"
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-            />
-            <input
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password"
-              aria-label="Admin password"
-              className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-            />
-            <button
-              type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#15803d] text-white text-sm font-semibold cursor-pointer"
-            >
-              Sign In with Email
-            </button>
-          </form>
-        )}
-        <form onSubmit={handleAuth} className="space-y-3">
-          <input
-            type="password"
-            required
-            minLength={status && !status.claimed ? 10 : 1}
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder="Admin passcode"
-            className="w-full min-h-[44px] rounded-xl border border-[#dce6df] bg-[#f6faf7] px-3 text-sm"
-          />
-          <button
-            type="submit"
-            className="w-full min-h-[44px] rounded-xl bg-[#15803d] text-white text-sm font-semibold cursor-pointer"
-          >
-            {status && !status.claimed ? 'Claim Admin Access' : 'Sign In as Admin'}
-          </button>
-        </form>
-      </div>
+      <p role="status" className="py-16 flex items-center justify-center gap-2.5 text-sm text-[#4b6353]">
+        <Loader2 className="w-5 h-5 animate-spin text-[#15803d]" />
+        {STATUS_TEXT[language].loading}
+      </p>
     );
   }
 
@@ -569,13 +451,10 @@ export function AdminView() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            signOutAdmin();
-            setOverview(null);
-          }}
+          onClick={() => onSignOut()}
           className="min-h-[40px] px-4 rounded-xl border border-[#dce6df] text-sm font-medium cursor-pointer"
         >
-          Lock Admin
+          Sign Out
         </button>
       </div>
 

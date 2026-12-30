@@ -8,7 +8,7 @@ export const User = defineModel(
     email: requiredText,
     emailLookup: text, // Keyed hash of the email: finds an account without storing the address readably
     name: requiredText,
-    role: { type: String, enum: ['patient', 'doctor', 'admin'], required: true },
+    role: { type: String, enum: ['user', 'doctor', 'super_admin'], required: true },
     accountStatus: { type: String, enum: ['active', 'disabled'] },
     passwordHash: requiredText,
     passwordSalt: requiredText,
@@ -25,5 +25,6 @@ export const User = defineModel(
   [
     [{ emailLookup: 1 }, { unique: true, partialFilterExpression: { emailLookup: { $gte: '' } } }],
     [{ role: 1, doctorStatus: 1 }],
+    [{ role: 1 }, { unique: true, partialFilterExpression: { role: 'super_admin' } }], // At most one
   ],
 );

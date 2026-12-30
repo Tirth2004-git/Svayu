@@ -4,8 +4,8 @@ import { connectDatabase, disconnectDatabase } from '../server/database/connecti
 import { geminiKeys, geminiSettingErrors, SPEECH_MODEL, TEXT_MODEL } from '../server/gemini/config.ts';
 import { classifyFailure, cooldownMs } from '../server/gemini/failures.ts';
 import { AiUnavailableError, askGemini, geminiHealth } from '../server/gemini/service.ts';
-import { AiKeyState } from '../server/models/index.ts';
-import { dropDatabase, type FakeAi, newDatabaseUrl, rawDatabase, startApp, startFakeAi, type TestApp } from './helpers.ts';
+import { AiFailure, AiKeyState } from '../server/models/index.ts';
+import { signInAdmin, dropDatabase, type FakeAi, newDatabaseUrl, rawDatabase, startApp, startFakeAi, type TestApp } from './helpers.ts';
 
 const SECRETS = [1, 2, 3, 4, 5, 6].map((n) => `AIzaTestSecretNumber${n}`);
 const problem = (code: number, status: string, message = status, details: object[] = []) => ({
@@ -67,7 +67,9 @@ describe('Gemini keys', () => {
     ai.keys.length = 0;
     ai.requests.length = 0;
     process.env.GEMINI_FAILOVER_ENABLED = 'true';
-    process.env.GEMINI_MAX_RETRIES = '3';
+    delete process.env.GEMINI_QUOTA_GROUPS;
+    ai.mostAtOnce = 0;
+    await AiFailure.collection.deleteMany({});
     process.env.GEMINI_REQUEST_TIMEOUT_MS = '3000';
     setKeys(1, 2, 3, 4, 5, 6);
     // The records stay, as in a running server, but forget everything
@@ -75,12 +77,53 @@ describe('Gemini keys', () => {
       {},
       { $set: { state: 'AVAILABLE', failures: 0, cooldownUntil: 0, probeUntil: 0, lastUsedAt: 0, lastSuccessAt: 0, lastFailureAt: 0, lastCategory: '', requests: 0, successes: 0, failed: 0 } },
     );
+    // As for new keys, the first turns go by number
+    for (const [i, key] of geminiKeys(TEXT_MODEL).entries()) {
+      await AiKeyState.collection.updateOne({ _id: `${key.id}:${TEXT_MODEL}` as never }, { $set: { lastUsedAt: i } });
+    }
   });
 
-  it('gives each of six keys its turn', async () => {
+  it('gives each of six keys its turn, in order', async () => {
     for (let i = 0; i < 12; i += 1) await ask();
-    assert.deepEqual(new Set(used().slice(0, 6)).size, 6);
-    for (let n = 1; n <= 6; n += 1) assert.equal(used().filter((k) => k === n).length, 2);
+    assert.deepEqual(used(), [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6]);
+  });
+
+  for (const failing of [0, 1, 2, 5]) {
+    it(`makes exactly ${failing + 1} calls, one by one, when the first ${failing} keys fail`, async () => {
+      for (let n = 1; n <= failing; n += 1) faults[n] = { ...(n % 2 ? RATE : DOWN), delayMs: 30 };
+      assert.equal((await ask()).status, 'completed');
+      assert.deepEqual(used(), [1, 2, 3, 4, 5, 6].slice(0, failing + 1));
+      assert.equal(ai.mostAtOnce, 1);
+      for (const body of ai.requests) assert.deepEqual(body, ai.requests[0], 'the next key got a different request');
+    });
+  }
+
+  it('starts each request at the key after the last one used', async () => {
+    faults[1] = RATE;
+    faults[4] = RATE;
+    const turns: number[][] = [];
+    for (let i = 0; i < 4; i += 1) {
+      ai.keys.length = 0;
+      await ask();
+      turns.push(used());
+    }
+    assert.deepEqual(turns, [[1, 2], [3], [4, 5], [6]]);
+  });
+
+  it('keeps a record of each failed try, without the words of the patient or of Google', async () => {
+    faults[1] = { status: 429, body: problem(429, 'RESOURCE_EXHAUSTED', `Slow down: private words ${SECRETS[0]}`) };
+    faults[2] = DOWN;
+    await ask();
+    const saved = await AiFailure.collection.find().sort({ attempt: 1 }).toArray();
+    assert.deepEqual(
+      saved.map((f) => [f.key, f.httpStatus, f.providerCode, f.category, f.nextKeyTried]),
+      [['KEY_1', 429, 'RESOURCE_EXHAUSTED', 'rate_limited', true], ['KEY_2', 503, 'UNAVAILABLE', 'server_error', true]],
+    );
+    assert.ok(saved.every((f) => f.at && f.message && f.expireAt instanceof Date));
+    assert.doesNotMatch(JSON.stringify(saved), /AIza|private words|Slow down/);
+    for (let n = 1; n <= 6; n += 1) faults[n] = DOWN;
+    await refusal(ask());
+    assert.equal(await AiFailure.collection.countDocuments({ nextKeyTried: false }), 1);
   });
 
   it('ignores empty, missing and repeated keys', async () => {
@@ -119,12 +162,26 @@ describe('Gemini keys', () => {
     assert.ok(limited.cooldownUntil - limited.lastFailureAt >= 119_000, 'Retry-After was not respected');
   });
 
-  it('treats two rate limits in a row as one shared limit instead of trying every key', async () => {
+  it('tries every key once when all are limited, and then leaves them alone', async () => {
     for (let n = 1; n <= 6; n += 1) faults[n] = RATE;
+    const err = await refusal(ask());
+    assert.equal(err.reason, 'rate_limited');
+    assert.ok(err.retryAfterMs! > 1000);
+    assert.deepEqual(used(), [1, 2, 3, 4, 5, 6]);
+    assert.equal(ai.mostAtOnce, 1);
+    assert.equal((await refusal(ask())).reason, 'busy');
+    assert.equal(ai.keys.length, 6);
+  });
+
+  it('pauses only the keys of the project whose quota is used up', async () => {
+    process.env.GEMINI_QUOTA_GROUPS = '1,2,3;4,5,6';
+    faults[1] = DAILY;
     assert.equal((await refusal(ask())).reason, 'project_quota');
-    assert.equal(ai.keys.length, 2);
-    await refusal(ask());
-    assert.equal(ai.keys.length, 2);
+    assert.deepEqual(used(), [1], 'the same request must not go to another project');
+    ai.keys.length = 0;
+    for (let i = 0; i < 4; i += 1) await ask();
+    assert.deepEqual(used(), [4, 5, 6, 4]);
+    assert.equal((await geminiHealth()).models[0].eligibleKeys, 3);
   });
 
   for (const [name, answer, atLeast] of [
@@ -167,12 +224,30 @@ describe('Gemini keys', () => {
     assert.equal((await states()).filter((s) => s.state === 'INVALID').length, 2);
   });
 
-  it('switches a key without permission off, and stops at the retry limit', async () => {
-    for (let n = 1; n <= 6; n += 1) faults[n] = DENIED;
+  it('checks a refused key once more after a restart', async () => {
+    setKeys();
+    process.env.GEMINI_API_KEY1 = 'AIzaRepairedKey';
+    const [key] = geminiKeys(TEXT_MODEL);
+    const later = Date.now() + 1e10;
+    // As an earlier run of the server left it
+    await AiKeyState.collection.insertOne({
+      _id: `${key.id}:${TEXT_MODEL}` as never,
+      model: TEXT_MODEL, state: 'INVALID', failures: 1, cooldownUntil: later, probeUntil: 0, lastUsedAt: 1,
+      lastSuccessAt: 0, lastFailureAt: 1, lastCategory: 'invalid_key', requests: 1, successes: 0, failed: 1,
+    });
+    await ask();
+    assert.equal(ai.keys.length, 1);
+    assert.equal((await AiKeyState.collection.findOne({ _id: `${key.id}:${TEXT_MODEL}` as never }))!.state, 'AVAILABLE');
+    await AiKeyState.collection.deleteOne({ _id: `${key.id}:${TEXT_MODEL}` as never });
+  });
+
+  it('stops at a key without permission, and skips it afterwards', async () => {
+    faults[1] = DENIED;
     assert.equal((await refusal(ask())).reason, 'permission');
-    assert.equal(ai.keys.length, 4);
-    assert.equal(new Set(used()).size, 4);
-    assert.equal((await states()).filter((s) => s.state === 'DISABLED').length, 4);
+    assert.deepEqual(used(), [1]);
+    assert.equal((await states()).filter((s) => s.state === 'DISABLED').length, 1);
+    for (let i = 0; i < 6; i += 1) await ask();
+    assert.deepEqual(used(), [1, 2, 3, 4, 5, 6, 2]);
   });
 
   it('does not change keys for a billing problem or a refused request', async () => {
@@ -187,7 +262,7 @@ describe('Gemini keys', () => {
   });
 
   for (const status of [500, 502, 503, 504]) {
-    it(`tries another key after a ${status}, and only as often as allowed`, async () => {
+    it(`tries each key once after a ${status}`, async () => {
       faults[1] = { status, body: problem(status, 'UNAVAILABLE') };
       setKeys(1, 2);
       await ask();
@@ -195,9 +270,10 @@ describe('Gemini keys', () => {
       assert.ok(used().includes(1) && used().includes(2));
       for (let n = 1; n <= 6; n += 1) faults[n] = { status, body: problem(status, 'UNAVAILABLE') };
       setKeys(1, 2, 3, 4, 5, 6);
+      await endCooldowns();
       ai.keys.length = 0;
       await refusal(ask());
-      assert.equal(ai.keys.length, 4);
+      assert.deepEqual(used().sort(), [1, 2, 3, 4, 5, 6]);
     });
   }
 
@@ -253,7 +329,6 @@ describe('Gemini keys', () => {
     }
     assert.equal((await states()).reduce((n, s) => n + s.requests, 0), 30);
     setKeys(1);
-    process.env.GEMINI_MAX_RETRIES = '0';
     faults[1] = { ...DOWN, delayMs: 300 };
     await Promise.all(Array.from({ length: 10 }, () => refusal(ask())));
     assert.equal(Math.max(...(await states()).map((s) => s.failures)), 1);
@@ -281,7 +356,7 @@ describe('Gemini keys', () => {
 
   it('checks its settings', () => {
     assert.deepEqual(geminiSettingErrors(), []);
-    process.env.GEMINI_MAX_RETRIES = '1000';
+    process.env.GEMINI_QUOTA_GROUPS = '1,2;2,3';
     process.env.GEMINI_REQUEST_TIMEOUT_MS = 'soon';
     process.env.GEMINI_FAILOVER_ENABLED = 'maybe';
     assert.equal(geminiSettingErrors().length, 3);
@@ -339,12 +414,32 @@ describe('failover in the app', () => {
     assert.equal(saved.timeline_events.length, 1);
   });
 
+  it('gives the next key the whole conversation', async () => {
+    let calls = 0;
+    ai.respond = () => (++calls === 1 ? DOWN : undefined);
+    ai.requests.length = 0;
+    const history = [
+      { role: 'user', text: 'My knee hurts since Monday' },
+      { role: 'assistant', text: 'Did you fall?' },
+    ];
+    const res = await app.request('POST', '/api/ai/assistant', { token, body: { message: 'Yes, on the stairs', history } });
+    assert.equal(res.status, 200);
+    assert.equal(ai.requests.length, 2);
+    assert.deepEqual(ai.requests[1], ai.requests[0]);
+    const sent = JSON.stringify(ai.requests[1]);
+    for (const words of ['My knee hurts since Monday', 'Did you fall?', 'Yes, on the stairs']) assert.ok(sent.includes(words));
+  });
+
   it('answers clearly and saves nothing when no key can answer', async () => {
     const before = (await rawDatabase(app.mongoUrl)).timeline_events.length;
     ai.respond = () => DOWN;
     const down = await symptom();
     assert.equal(down.status, 503);
     assert.equal(down.body.code, 'AI_UNAVAILABLE');
+    assert.equal(
+      down.body.error,
+      'Svayu AI is temporarily unavailable due to provider limits. Your message has been preserved. Please try again shortly.',
+    );
     assert.ok(down.body.retryAfter >= 1 && down.body.requestId);
     assert.ok(!('reply' in down.body));
     ai.respond = () => DAILY;
@@ -363,8 +458,8 @@ describe('failover in the app', () => {
   it('shows the summary to the admin only', async () => {
     assert.equal((await app.request('GET', '/api/admin/ai-health')).status, 401);
     assert.equal((await app.request('GET', '/api/admin/ai-health', { token })).status, 403);
-    const login = await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } });
-    const res = await app.request('GET', '/api/admin/ai-health', { token: login.body.token });
+    const admin = await signInAdmin(app);
+    const res = await app.request('GET', '/api/admin/ai-health', { token: admin });
     assert.equal(res.status, 200);
     assert.equal(res.body.models[0].configuredKeys, 7);
     assert.equal(res.body.models[0].eligibleKeys, 0);

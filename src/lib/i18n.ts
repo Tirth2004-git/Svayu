@@ -644,9 +644,25 @@ export const T: Record<Language, TranslationDict> = {
 /** Messages about saving and loading, shared by several screens. */
 export const STATUS_TEXT: Record<
   Language,
-  { loading: string; loadFailed: string; answerRejected: string; savedOffline: string; reviewed: string }
+  {
+    loading: string;
+    loadFailed: string;
+    answerRejected: string;
+    savedOffline: string;
+    reviewed: string;
+    checkingSession: string;
+    cannotConnect: string;
+    sessionEnded: string;
+    rememberMe: string;
+    rememberHint: string;
+  }
 > = {
   en: {
+    checkingSession: 'Checking whether you are signed in...',
+    cannotConnect: 'Svayu cannot be reached. Trying again...',
+    sessionEnded: 'Your session has ended. Please sign in again.',
+    rememberMe: 'Remember me on this device',
+    rememberHint: 'Leave this off on a shared device. You are then signed out when the browser closes.',
     loading: 'Loading your health records...',
     loadFailed: 'This could not be loaded. Check your internet connection and try again.',
     answerRejected: 'This answer could not be saved. Please open the reminder and record it again.',
@@ -654,6 +670,11 @@ export const STATUS_TEXT: Record<
     reviewed: 'Reviewed by your doctor',
   },
   gu: {
+    checkingSession: 'તમે સાઇન ઇન છો કે નહીં તે તપાસી રહ્યા છીએ...',
+    cannotConnect: 'સ્વાયુ સાથે સંપર્ક થઈ શકતો નથી. ફરી પ્રયત્ન કરી રહ્યા છીએ...',
+    sessionEnded: 'તમારું સેશન પૂરું થયું છે. કૃપા કરીને ફરી સાઇન ઇન કરો.',
+    rememberMe: 'આ ડિવાઇસ પર મને સાઇન ઇન રાખો',
+    rememberHint: 'બીજા લોકો પણ વાપરતા હોય તેવા ડિવાઇસ પર આ બંધ રાખો. પછી બ્રાઉઝર બંધ થતાં તમે સાઇન આઉટ થઈ જશો.',
     loading: 'તમારા આરોગ્ય રેકોર્ડ લોડ થઈ રહ્યા છે...',
     loadFailed: 'આ લોડ થઈ શક્યું નહીં. ઇન્ટરનેટ કનેક્શન તપાસો અને ફરી પ્રયત્ન કરો.',
     answerRejected: 'આ જવાબ સાચવી શકાયો નહીં. કૃપા કરીને રિમાઇન્ડર ખોલીને ફરી નોંધો.',
@@ -661,6 +682,11 @@ export const STATUS_TEXT: Record<
     reviewed: 'તમારા ડૉક્ટરે તપાસ્યું છે',
   },
   hi: {
+    checkingSession: 'जांच रहे हैं कि आप साइन इन हैं या नहीं...',
+    cannotConnect: 'स्वायु से संपर्क नहीं हो पा रहा है। फिर कोशिश कर रहे हैं...',
+    sessionEnded: 'आपका सेशन समाप्त हो गया है। कृपया फिर से साइन इन करें।',
+    rememberMe: 'इस डिवाइस पर मुझे साइन इन रखें',
+    rememberHint: 'दूसरों के साथ साझा डिवाइस पर इसे बंद रखें। तब ब्राउज़र बंद होने पर आप साइन आउट हो जाएंगे।',
     loading: 'आपके स्वास्थ्य रिकॉर्ड लोड हो रहे हैं...',
     loadFailed: 'यह लोड नहीं हो सका। इंटरनेट कनेक्शन जांचें और फिर कोशिश करें।',
     answerRejected: 'यह जवाब सहेजा नहीं जा सका। कृपया रिमाइंडर खोलकर फिर से दर्ज करें।',

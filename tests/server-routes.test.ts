@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { startApp, type TestApp } from './helpers.ts';
+import { ADMIN, signInAdmin, startApp, type TestApp } from './helpers.ts';
 
 describe('server routes', () => {
   let app: TestApp;
@@ -35,7 +35,7 @@ describe('server routes', () => {
     const res = await app.request('POST', '/api/auth/login', { body: { email, password } });
     assert.equal(res.status, 200);
     assert.equal(res.body.user.email, email);
-    assert.equal(res.body.user.role, 'patient');
+    assert.equal(res.body.user.role, 'user');
     assert.ok(res.body.token);
     assert.doesNotMatch(JSON.stringify(res.body), /passwordHash|passwordSalt/);
   });
@@ -89,11 +89,9 @@ describe('server routes', () => {
     const patient = await app.request('GET', '/api/admin/overview', { token });
     assert.equal(patient.status, 403);
 
-    const wrong = await app.request('POST', '/api/admin/login', { body: { passcode: 'wrong' } });
+    const wrong = await app.request('POST', '/api/auth/login', { body: { ...ADMIN, password: 'wrong' } });
     assert.equal(wrong.status, 401);
-    const login = await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } });
-    assert.equal(login.status, 200);
-    const admin = await app.request('GET', '/api/admin/overview', { token: login.body.token });
+    const admin = await app.request('GET', '/api/admin/overview', { token: await signInAdmin(app) });
     assert.equal(admin.status, 200);
   });
 

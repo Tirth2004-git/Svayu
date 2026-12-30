@@ -10,6 +10,7 @@ import mongoose, { type ClientSession, type Model } from 'mongoose';
 import { canUseTransactions } from '../database/connection.ts';
 import * as m from '../models/index.ts';
 import { lookupHash, openFields, sealFields } from '../encryption.ts';
+import { currentRole } from '../services/roles.ts';
 import type { FoodItem, StoreData } from '../types.ts';
 
 export type RecordKey = Exclude<keyof StoreData, 'adminCredential'>;
@@ -29,6 +30,8 @@ interface RecordSpec {
   /** Fields stored readably because MongoDB searches or sorts by them. Everything else is encrypted. */
   open: readonly string[] | 'all';
   lookups?: (row: Row) => Row;
+  /** Changes a record from an older version of the app while it is read. */
+  upgrade?: (row: Row) => void;
   keepForMs?: { since: (row: Row) => number; duration: number };
 }
 
@@ -46,6 +49,7 @@ export const RECORDS: Record<RecordKey, RecordSpec> = {
     order: 'oldest_first',
     open: ['role', 'accountStatus', 'doctorStatus', 'createdAt'],
     lookups: (u) => ({ emailLookup: emailLookup(u.email) }),
+    upgrade: (u) => void (u.role = currentRole(u.role)),
   },
   doctorGrants: { ...patientRows(m.DoctorGrant, ['doctorUserId']), order: 'oldest_first' },
   patientProfiles: { model: m.Patient, byPatient: true, owner: 'id', order: 'oldest_first', open: [] },
@@ -215,6 +219,7 @@ export function decodeRecord(key: RecordKey, doc: Doc): Row {
   if (key !== 'pushDeliveries' && !(RECORDS[key].byPatient && key !== 'patientProfiles')) row.id = doc._id;
   for (const [name, value] of Object.entries(doc)) if (!STORAGE_FIELDS.includes(name)) row[name] = value;
   if (doc.sealed) Object.assign(row, openFields(doc.sealed, `${RECORDS[key].model.collection.name}/${doc._id}`));
+  RECORDS[key].upgrade?.(row);
   return row;
 }
 

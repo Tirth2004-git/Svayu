@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { filterHospitals, NO_FILTER } from '../src/lib/hospitalFilter.ts';
-import { newDatabaseUrl, rawDatabase, startApp, type TestApp } from './helpers.ts';
+import { signInAdmin, newDatabaseUrl, rawDatabase, startApp, type TestApp } from './helpers.ts';
 
 const PHRASE = 'DELETE ALL HOSPITALS';
 
@@ -9,14 +9,14 @@ describe('managing hospitals as an admin', () => {
   let app: TestApp;
   let admin: string;
   let patient: string;
+  let adminId: string;
   const mongoUrl = newDatabaseUrl();
   const call = async (method: string, path: string, body?: unknown, status = 200, token = admin) => {
     const res = await app.request(method, `/api/admin${path}`, { token, body });
     assert.equal(res.status, status, `${method} ${path}: ${JSON.stringify(res.body)}`);
     return res.body;
   };
-  const signIn = async () =>
-    (await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } })).body.token;
+  const signIn = () => signInAdmin(app);
   const overview = () => call('GET', '/overview');
   const add = async (name: string, more = {}) =>
     (await call('POST', '/hospitals', { name, type: 'Private', district: 'Surat', address: 'Ring Road', phone: '0261-2345678', specialties: ['Surgeon'], ...more }, 201)).hospital;
@@ -26,6 +26,7 @@ describe('managing hospitals as an admin', () => {
     app = await startApp({ mongoUrl });
     ({ token: patient } = await app.registerPatient());
     admin = await signIn();
+    adminId = JSON.parse(Buffer.from(admin.split('.')[0], 'base64url').toString()).userId;
   });
   after(() => app?.stop());
 
@@ -166,7 +167,7 @@ describe('managing hospitals as an admin', () => {
     const { auditLogs } = await overview();
     const entry = (action: string) => auditLogs.find((l: any) => l.action === action);
     for (const action of ['HOSPITAL_UPDATE', 'HOSPITAL_DELETE', 'HOSPITAL_DELETE_ALL', 'HOSPITAL_BULK_IMPORT', 'HOSPITAL_VERIFICATION']) {
-      assert.equal(entry(action)?.actorId, 'admin-root', action);
+      assert.equal(entry(action)?.actorId, adminId, action);
       assert.ok(Date.parse(entry(action).timestamp));
     }
     assert.match(entry('HOSPITAL_DELETE').target, /^hosp-/);
@@ -178,6 +179,7 @@ describe('managing hospitals as an admin', () => {
     await app.stop({ keepDatabase: true });
     app = await startApp({ mongoUrl });
     admin = await signIn();
+    adminId = JSON.parse(Buffer.from(admin.split('.')[0], 'base64url').toString()).userId;
     assert.equal((await overview()).metrics.totalHospitals, 0);
     assert.equal((await call('POST', '/hospitals/bulk-csv', { csvText: csv('Fresh Start,Surat,A,1') }, 201)).totalHospitals, 1);
   });

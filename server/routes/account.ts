@@ -6,8 +6,9 @@ import { emailCodeLimit, exportLimit, identityLimit } from '../middleware/limits
 import { changePassword, endAllSessions, finishTwoFactor, startTwoFactor, stopTwoFactor, twoFactorStatus } from '../services/account.ts';
 import { confirmEmail, emailStatus, sendEmailCode } from '../services/emailVerification.ts';
 import { exportEverything, exportReports, exportVitals } from '../services/exports.ts';
-import { deviceName, endSessionById, listSessions } from '../services/sessions.ts';
+import { deviceName, endSessionById, isRemembered, listSessions } from '../services/sessions.ts';
 import { route } from '../utils/http.ts';
+import { clearSessionCookie, setSessionCookie } from '../utils/sessionCookies.ts';
 import { changePasswordSchema, confirmIdentitySchema, sixDigitCodeSchema } from '../validators/account.ts';
 
 const router = express.Router();
@@ -24,9 +25,11 @@ router.post(
       return res.status(400).json({ error: aboutNew ? issue.message : 'Please enter your current and new password.' });
     }
     const patientId = getPatientId(req);
-    const result = await changePassword(patientId, parsed.data, deviceName(req.headers['user-agent']));
+    const device = { name: deviceName(req.headers['user-agent']), remember: await isRemembered(req.token!) };
+    const { session, token } = await changePassword(patientId, parsed.data, device);
     closeStreamsOfUser(patientId);
-    res.json(result);
+    setSessionCookie(res, session);
+    res.json({ token });
   }),
 );
 
@@ -72,6 +75,7 @@ router.post(
     const patientId = getPatientId(req);
     await endAllSessions(patientId);
     closeStreamsOfUser(patientId);
+    clearSessionCookie(res, 'patient');
     res.json({ ok: true });
   }),
 );

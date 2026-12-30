@@ -10,9 +10,10 @@ import { ConflictError, findRecords, load, phoneLookup, RECORDS } from './reposi
 import { answerTime, keepsSavedAnswer, snoozeEnd } from './services/answers.ts';
 import { addAuditLog } from './services/audit.ts';
 import { accountOf } from './services/accounts.ts';
-import { verifyToken } from './services/auth.ts';
-import { hashPassword, signatureMatches, signBody, verifyPassword } from './services/auth.ts';
-import { endSession, sessionEnded } from './services/sessions.ts';
+import { hashPassword, sessionIdOf, signatureMatches, signBody, verifyPassword } from './services/auth.ts';
+import type { Access } from './services/refresh.ts';
+import { accessExpiry, deviceOf, endSession, openSession, sessionEnded, type SessionRecord } from './services/sessions.ts';
+import { clearSessionCookie, startSession } from './utils/sessionCookies.ts';
 import type {
   FamilyConsent,
   FamilyDevice,
@@ -87,22 +88,33 @@ interface FamilyTokenClaims {
   familyGroupId: string;
   role: FamilyRole;
   memberId?: string;
+  /** The entry in the list of signed-in devices. Older tokens have none. */
+  sessionId?: string;
   exp: number;
 }
 
-const FAMILY_SESSION_MS = 7 * 24 * 60 * 60_000;
-
-function signFamilyToken(claims: Omit<FamilyTokenClaims, 'scope' | 'exp'>): string {
+function signFamilyToken(member: FamilyMember, session: SessionRecord): string {
   const payload: FamilyTokenClaims = {
-    ...claims,
     scope: 'family',
-    exp: Date.now() + FAMILY_SESSION_MS,
+    userId: session.userId,
+    familyGroupId: member.familyGroupId,
+    role: member.role,
+    memberId: member.id,
+    sessionId: session._id,
+    exp: accessExpiry(session),
   };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return `fam.${body}.${signBody(body)}`;
 }
 
-function verifyFamilyToken(token: string): FamilyTokenClaims | null {
+/** Null once the person was removed from the family. */
+export async function familyAccess(session: SessionRecord): Promise<Access | null> {
+  const [member] = await findRecords('familyMembers', { _id: session.memberId ?? '' });
+  if (!member || member.status === 'revoked') return null;
+  return { token: signFamilyToken(member, session), user: { id: member.id, name: member.name, role: member.role } };
+}
+
+function verifyFamilyToken(token: string, evenExpired = false): FamilyTokenClaims | null {
   if (!token.startsWith('fam.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -110,7 +122,8 @@ function verifyFamilyToken(token: string): FamilyTokenClaims | null {
   if (!signatureMatches(body, sig)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as FamilyTokenClaims;
-    if (parsed.scope !== 'family' || !parsed.exp || parsed.exp < Date.now()) return null;
+    if (parsed.scope !== 'family' || !parsed.exp) return null;
+    if (parsed.exp < Date.now() && !(evenExpired && parsed.sessionId)) return null;
     return parsed;
   } catch {
     return null;
@@ -171,10 +184,11 @@ function useStreamTicket(ticket: string): string {
   return found && found.expiresAt > Date.now() ? found.token : '';
 }
 
-async function actorOfToken(rawToken: string): Promise<ResolvedActor | null> {
+/** `evenExpired` is for a live stream, which stays open for as long as the session itself is valid. */
+async function actorOfToken(rawToken: string, evenExpired = false): Promise<ResolvedActor | null> {
   if (!rawToken) return null;
 
-  const famClaims = verifyFamilyToken(rawToken);
+  const famClaims = verifyFamilyToken(rawToken, evenExpired);
   if (famClaims) {
     const [[member], ended] = await Promise.all([
       findRecords('familyMembers', { _id: famClaims.memberId ?? '', familyGroupId: famClaims.familyGroupId }),
@@ -192,8 +206,8 @@ async function actorOfToken(rawToken: string): Promise<ResolvedActor | null> {
     };
   }
 
-  const user = await accountOf(rawToken);
-  if (user?.role !== 'patient') return null;
+  const user = await accountOf(rawToken, { evenExpired });
+  if (user?.role !== 'user') return null;
   return { token: rawToken, userId: user.id, familyGroupId: user.id, role: 'owner', name: user.name };
 }
 
@@ -537,13 +551,10 @@ function closeStreams(matches: (actor: ResolvedActor) => boolean) {
 }
 const closeMemberStreams = (memberId: string) => closeStreams((actor) => actor.memberId === memberId);
 /** For signing out. */
-export const closeStreamsOfSession = (token: string) => closeStreams((actor) => actor.token === token);
+export const closeStreamsOfSession = (sessionId: string) => closeStreams((actor) => sessionIdOf(actor.token) === sessionId);
 /** All live streams of an account, or only those of one device. */
 export const closeStreamsOfUser = (userId: string, sessionId?: string) =>
-  closeStreams((actor) => {
-    const claims = verifyToken(actor.token);
-    return claims?.userId === userId && (!sessionId || claims.sessionId === sessionId);
-  });
+  closeStreams((actor) => actor.userId === userId && (!sessionId || sessionIdOf(actor.token) === sessionId));
 
 /** Shows that this person's device is connected. */
 async function refreshLastSeen({ memberId }: ResolvedActor): Promise<void> {
@@ -604,8 +615,10 @@ export function createFamilyRouter() {
 
   router.post('/logout', route(async (req, res) => {
     const { token } = actorOf(req);
-    await endSession(token, Date.now() + FAMILY_SESSION_MS);
-    closeStreamsOfSession(token);
+    const sessionId = sessionIdOf(token);
+    await endSession(token, verifyFamilyToken(token)?.exp ?? Date.now());
+    closeStreams((actor) => actor.token === token || (sessionId !== undefined && sessionIdOf(actor.token) === sessionId));
+    clearSessionCookie(res, 'family');
     res.json({ ok: true });
   }));
 
@@ -635,7 +648,7 @@ export function createFamilyRouter() {
     let pings = 0;
     const ping = setInterval(async () => {
       try {
-        const current = await actorOfToken(actor.token);
+        const current = await actorOfToken(actor.token, true);
         if (!current || (current.memberId && current.memberStatus !== 'active')) {
           res.end();
           return;
@@ -1310,12 +1323,9 @@ export function createFamilyRouter() {
     if (answering) addConsentLog(store, member);
     await store.save();
 
-    const token = signFamilyToken({
-      userId: linkedUserId,
-      familyGroupId: member.familyGroupId,
-      role: member.role,
-      memberId: member.id,
-    });
+    const { record, opened } = await openSession({ userId: linkedUserId, audience: 'family', memberId: member.id }, deviceOf(req));
+    await startSession(req, res, opened);
+    const token = signFamilyToken(member, record);
 
     res.json({
       token,

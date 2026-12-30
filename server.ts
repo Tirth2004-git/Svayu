@@ -10,6 +10,7 @@ import { ensureIndexes } from './server/database/indexes.ts';
 import { closeAllFamilyStreams, startFamilyDispatcher } from './server/family.ts';
 import { startPushDispatcher } from './server/push.ts';
 import { checkEncryptionKey, seedReferenceData } from './server/services/startup.ts';
+import { bootstrapSuperAdmin } from './server/services/superAdmin.ts';
 import { deleteQueuedFiles } from './server/services/uploads.ts';
 import { errorFields, logger } from './server/utils/logger.ts';
 
@@ -69,6 +70,7 @@ async function start() {
   await ensureIndexes();
   await checkEncryptionKey();
   await seedReferenceData();
+  await bootstrapSuperAdmin();
 
   const app = createApp();
   await serveFrontend(app);

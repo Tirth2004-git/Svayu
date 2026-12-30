@@ -13,6 +13,19 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const TEST_KEY = 'test-encryption-key-not-for-production';
 export const TEST_SESSION_SECRET = 'test-session-secret-not-for-production';
 
+export const ADMIN = { email: 'svayuadmin2026@gmail.com', password: 'Only-For-These-Tests-1' };
+/** Makes the Super Admin when a test server starts. */
+export const BOOTSTRAP = {
+  SVAYU_BOOTSTRAP_ADMIN_ENABLED: 'true',
+  SVAYU_BOOTSTRAP_ADMIN_EMAIL: ADMIN.email,
+  SVAYU_BOOTSTRAP_ADMIN_PASSWORD: ADMIN.password,
+};
+export async function signInAdmin(app: Pick<TestApp, 'request'>): Promise<string> {
+  const { status, body } = await app.request('POST', '/api/auth/login', { body: ADMIN });
+  if (status !== 200) throw new Error(`Admin sign-in failed: ${status} ${JSON.stringify(body)}`);
+  return body.token;
+}
+
 /**
  * Windows ends a process at once instead of delivering SIGTERM. This lets a test ask the real server to
  * stop through a message, so its clean shutdown runs on every system.
@@ -53,6 +66,8 @@ export interface FakeAi {
   answer: unknown;
   /** The API key of each request, in order. */
   keys: string[];
+  /** The most requests that were open together. */
+  mostAtOnce: number;
   /** Answers with something else than `answer`, such as an error. Returning nothing gives the usual answer. */
   respond?: (key: string) => { status: number; body?: unknown; headers?: Record<string, string>; delayMs?: number } | 'hang_up' | undefined;
   close: () => Promise<void>;
@@ -60,6 +75,7 @@ export interface FakeAi {
 
 /** Local stand-in for the Gemini API, so no test ever reaches Google. */
 export async function startFakeAi(): Promise<FakeAi> {
+  let open = 0;
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
@@ -67,6 +83,8 @@ export async function startFakeAi(): Promise<FakeAi> {
       const key = String(req.headers['x-goog-api-key'] ?? '');
       fake.requests.push(JSON.parse(body || '{}'));
       fake.keys.push(key);
+      fake.mostAtOnce = Math.max(fake.mostAtOnce, ++open);
+      res.on('close', () => (open -= 1));
       const special = fake.respond?.(key);
       if (special === 'hang_up') return req.socket.destroy();
       const usual = {
@@ -85,6 +103,7 @@ export async function startFakeAi(): Promise<FakeAi> {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     requests: [],
     keys: [],
+    mostAtOnce: 0,
     answer: {},
     close: () =>
       new Promise((resolve) => {
@@ -140,7 +159,7 @@ export async function startApp(
     MONGO_URL: mongoUrl,
     SESSION_SECRET: TEST_SESSION_SECRET,
     HEALTH_DATA_ENCRYPTION_KEY: TEST_KEY,
-    ADMIN_PASSCODE: 'test-admin-passcode',
+    ...BOOTSTRAP,
     ...options.env,
   };
   if (options.aiUrl) {

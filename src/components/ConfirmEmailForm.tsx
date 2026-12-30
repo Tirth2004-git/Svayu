@@ -12,10 +12,12 @@ export interface PendingRegistration {
 /** The last step of registering: the code from the email. Only the server decides whether it is right. */
 export function ConfirmEmailForm({
   pending,
+  remember,
   onConfirmed,
   onBack,
 }: {
   pending: PendingRegistration;
+  remember: boolean;
   onConfirmed: (token: string, user: AuthUser) => void;
   onBack: () => void;
 }) {
@@ -45,7 +47,7 @@ export function ConfirmEmailForm({
     void run(async () => {
       const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/register/verify', {
         method: 'POST',
-        body: JSON.stringify({ email, registrationId, code }),
+        body: JSON.stringify({ email, registrationId, code, remember }),
       });
       onConfirmed(res.token, res.user);
     });

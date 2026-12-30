@@ -9,6 +9,7 @@ import {
   Droplets,
   FileText,
   Home,
+  Loader2,
   Menu,
   PhoneCall,
   Pill,
@@ -44,15 +45,15 @@ import {
   apiFetch,
   claimLocalHealthData,
   clearLocalHealthData,
-  setAdminToken,
-  setAuthToken,
+  restoreSessions,
+  setAccount,
+  setSessionEndedHandler,
   signOutEverything,
-  setPatientSessionExpiredHandler,
 } from './lib/api';
 import { LANGUAGES, STATUS_TEXT, T } from './lib/i18n';
 import { NOTIF_TEXT } from './lib/notifications';
 import { PROFILE_TEXT } from './lib/profileI18n';
-import type { AuthUser, DashboardPayload, Language, NavSection } from './types';
+import type { AuthStatus, AuthUser, DashboardPayload, Language, NavSection, UserRole } from './types';
 
 const EMPTY_DATA: DashboardPayload = {
   profile: {
@@ -133,8 +134,29 @@ const SIDEBAR_ITEMS: Array<{ id: NavSection; icon: typeof Home }> = [
   { id: 'admin', icon: Shield },
 ];
 
-// Sections that work without a patient account. Family, doctor and admin have their own sign-in.
-const OPEN_SECTIONS: NavSection[] = ['hospitals', 'family', 'doctor', 'admin'];
+// Sections that work without an account. Family members have their own sign-in.
+const OPEN_SECTIONS: NavSection[] = ['hospitals', 'family'];
+const EVERYDAY_SECTIONS = SIDEBAR_ITEMS.map(({ id }) => id).filter((id) => id !== 'doctor' && id !== 'admin');
+/** Only decides what is shown. The server checks the saved role again for every request. */
+const SECTIONS: Record<UserRole, NavSection[]> = {
+  user: EVERYDAY_SECTIONS,
+  doctor: ['doctor', 'hospitals', 'family'],
+  super_admin: ['admin', 'hospitals'],
+};
+/** The dashboard that opens after signing in. */
+const DASHBOARD: Record<UserRole, NavSection> = { user: 'home', doctor: 'doctor', super_admin: 'admin' };
+const TAB_BAR: NavSection[] = ['home', 'assistant', 'vitals', 'medicines'];
+
+/**
+ * The section in the address, such as #/admin, so that reloading the page stays on it. #/dashboard is the home page.
+ * The link in a family invitation ends in #family, without the slash.
+ */
+function sectionInAddress(): NavSection | undefined {
+  const name = /^#\/?([a-z]+)\/?$/.exec(window.location.hash)?.[1];
+  return name === 'dashboard' ? 'home' : SIDEBAR_ITEMS.find(({ id }) => id === name)?.id;
+}
+const showInAddress = (section: NavSection) =>
+  window.history.replaceState(null, '', `${window.location.pathname}#/${section === 'home' ? 'dashboard' : section}`);
 
 // Not health data, so signing out keeps it
 const LANGUAGE_KEY = 'app-language';
@@ -164,13 +186,14 @@ export default function App() {
       // storage unavailable
     }
   }, []);
-  // The link in a family invitation email ends in #family
-  const [active, setActive] = useState<NavSection>(() => (window.location.hash === '#family' ? 'family' : 'home'));
+  const [active, setActive] = useState<NavSection>(() => sectionInAddress() ?? 'home');
   const [hospitalSpecialtyHint, setHospitalSpecialtyHint] = useState('all');
   const [libraryTopic, setLibraryTopic] = useState<string | undefined>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [data, setData] = useState<DashboardPayload>(EMPTY_DATA);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('loading');
+  const [unreachable, setUnreachable] = useState(false);
   const [loadError, setLoadError] = useState('');
   // Apart from loadError, which every reload clears
   const [notice, setNotice] = useState<'' | 'answerRejected' | 'savedOffline'>('');
@@ -180,14 +203,14 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
   const [resetToken, setResetToken] = useState(() => /^#reset=(.+)$/.exec(window.location.hash)?.[1] ?? '');
-  // The link works once, so it should not stay in the address bar
+  // This also takes a reset link out of the address bar, which works only once
   useEffect(() => {
-    if (resetToken) window.history.replaceState(null, '', window.location.pathname);
-  }, [resetToken]);
+    showInAddress(active);
+  }, [active]);
 
   const t = T[language];
 
-  const userId = user?.id;
+  const userId = user?.role === 'user' ? user.id : undefined; // Only they have health records
   const loadDashboard = useCallback(async () => {
     if (!userId) return;
     try {
@@ -205,34 +228,83 @@ export default function App() {
     loadDashboard();
   }, [loadDashboard]);
 
-  const handleSignedIn = (token: string, nextUser: AuthUser) => {
-    if (nextUser.role === 'admin') {
-      setAdminToken(token);
-      setLoadError('');
-      navigate('admin');
-      return;
-    }
-    claimLocalHealthData(nextUser.id);
-    setAuthToken(token);
-    setLoadError('');
+  const openFor = (nextUser: AuthUser) => {
+    if (nextUser.role === 'user') claimLocalHealthData(nextUser.id);
     setUser(nextUser);
+    setAuthStatus('authenticated');
+    setActive((section) => (section === 'home' ? DASHBOARD[nextUser.role] : section));
+  };
+
+  const handleSignedIn = (token: string, nextUser: AuthUser) => {
+    setAccount({ role: nextUser.role, token });
+    setLoadError('');
+    openFor(nextUser);
+    // Whatever page the form was opened on, nobody lands on one of another role
+    if (!SECTIONS[nextUser.role].includes(active)) setActive(DASHBOARD[nextUser.role]);
   };
 
   const handleSignedOut = useCallback(() => {
-    setAuthToken(null);
+    setAccount(null);
     setUser(null);
+    setAuthStatus('unauthenticated');
     setData(EMPTY_DATA);
   }, []);
 
-  useEffect(() => {
-    setPatientSessionExpiredHandler(() => {
-      handleSignedOut();
-      setLoadError('Your session has ended. Please sign in again.');
-    });
-    return () => setPatientSessionExpiredHandler(null);
-  }, [handleSignedOut]);
+  const signOutAccount = (message?: string) => {
+    signOutEverything();
+    handleSignedOut();
+    setActive('home');
+    setLoadError(message || '');
+  };
 
-  const signedIn = user !== null;
+  // Whoever was signed in when the page was closed or reloaded still is, if the server agrees
+  useEffect(() => {
+    let timer: number | undefined;
+    let stopped = false;
+    const restore = async () => {
+      try {
+        const { patient, doctor, admin, family } = await restoreSessions();
+        if (stopped) return;
+        const account = patient ?? doctor ?? admin;
+        if (account) {
+          setAccount({ role: account.user.role, token: account.token });
+          openFor(account.user);
+        } else {
+          if (family) setActive((section) => (section === 'home' ? 'family' : section));
+          setAuthStatus('unauthenticated');
+        }
+      } catch {
+        // Not knowing is no reason to show the sign-in form
+        if (stopped) return;
+        setUnreachable(true);
+        timer = window.setTimeout(restore, 4000);
+      }
+    };
+    void restore();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const accounts = ['patient', 'doctor', 'admin'] as const;
+    for (const audience of accounts) {
+      setSessionEndedHandler(audience, () => {
+        handleSignedOut();
+        setLoadError(STATUS_TEXT[language].sessionEnded);
+      });
+    }
+    return () => accounts.forEach((audience) => setSessionEndedHandler(audience, null));
+  }, [handleSignedOut, language]);
+
+  // A reset link comes first, also for someone who is still signed in
+  const signedIn = userId !== undefined && !resetToken;
+  const allowed = user === null || SECTIONS[user.role].includes(active);
+  const navItems = SIDEBAR_ITEMS.filter(({ id }) => (user ? SECTIONS[user.role] : EVERYDAY_SECTIONS).includes(id));
+  const tabs = navItems.length > 5 ? navItems.filter(({ id }) => TAB_BAR.includes(id)) : navItems;
+  const moreItems = navItems.filter((item) => !tabs.includes(item));
+  const checking = authStatus === 'loading';
 
   const { activeAlerts, performAction, dismissAlert } = useReminderEngine(data, loadDashboard, setNotice);
   // Reminder pop-ups name medicines, so drop them as soon as the patient signs out
@@ -250,7 +322,8 @@ export default function App() {
   const [leaveTo, setLeaveTo] = useState<{ section: NavSection; hint?: string } | null>(null);
 
   /** `hint` is a medical specialty for hospitals, or a topic for the library. */
-  const navigate = (section: NavSection, hint?: string) => {
+  const navigate = (to: NavSection, hint?: string) => {
+    const section = to === 'home' && user ? DASHBOARD[user.role] : to;
     if (unsaved.current && section !== active) {
       setDrawerOpen(false);
       setLeaveTo({ section, hint });
@@ -262,6 +335,17 @@ export default function App() {
     setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
+
+  // An address that is typed in, or a link such as #family, while the app is open
+  useEffect(() => {
+    const open = () => {
+      const section = sectionInAddress();
+      showInAddress(active);
+      if (section) navigate(section);
+    };
+    window.addEventListener('hashchange', open);
+    return () => window.removeEventListener('hashchange', open);
+  });
 
   return (
     <div className="min-h-screen bg-[#f6faf7] text-[#112217] flex">
@@ -281,7 +365,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {SIDEBAR_ITEMS.map(({ id, icon: Icon }) => {
+          {navItems.map(({ id, icon: Icon }) => {
             const isActive = active === id;
             return (
               <button
@@ -394,11 +478,29 @@ export default function App() {
               token={resetToken}
               onDone={(message) => {
                 setResetToken('');
+                handleSignedOut(); // A new password ends every session
                 setLoadError(message);
               }}
             />
           )}
-          {!resetToken && !signedIn && !OPEN_SECTIONS.includes(active) && <SignInView onSignedIn={handleSignedIn} />}
+          {checking && !resetToken && active !== 'hospitals' && (
+            <p role="status" className="py-16 flex items-center justify-center gap-2.5 text-sm text-[#4b6353]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#15803d]" />
+              {STATUS_TEXT[language][unreachable ? 'cannotConnect' : 'checkingSession']}
+            </p>
+          )}
+          {authStatus === 'unauthenticated' && !resetToken && !OPEN_SECTIONS.includes(active) && (
+            <SignInView language={language} onSignedIn={handleSignedIn} />
+          )}
+          {!allowed && !resetToken && (
+            <div role="alert" className="max-w-md mx-auto mt-6 rounded-2xl bg-white border border-[#dce6df] p-6 space-y-4">
+              <h1 className="text-xl font-bold text-[#0e3a20]">You do not have access to this page</h1>
+              <p className="text-sm text-[#4b6353]">Your account is not allowed to open it.</p>
+              <button type="button" onClick={() => navigate('home')} className="min-h-[44px] px-5 rounded-xl bg-[#15803d] text-white text-sm font-semibold cursor-pointer">
+                Go to my dashboard
+              </button>
+            </div>
+          )}
           {signedIn && active === 'home' && <HomeView language={language} data={data} onNavigate={navigate} />}
           {signedIn && active === 'assistant' && (
             <AssistantView
@@ -433,7 +535,7 @@ export default function App() {
           {signedIn && active === 'reminders' && (
             <RemindersView language={language} data={data} onRefresh={loadDashboard} />
           )}
-          {active === 'family' && (
+          {active === 'family' && allowed && (
             <FamilyView
               language={language}
               timezone={data.notificationPrefs?.timezone || 'Asia/Kolkata'}
@@ -467,7 +569,7 @@ export default function App() {
               onRefresh={loadDashboard}
             />
           )}
-          {user && active === 'profile' && (
+          {user && signedIn && active === 'profile' && (
             <ProfileView
               language={language}
               onLanguageChange={setLanguage}
@@ -476,30 +578,24 @@ export default function App() {
               onSignOut={(message) => {
                 pausePushOnSignOut().catch(() => {});
                 clearLocalHealthData();
-                signOutEverything();
-                handleSignedOut();
-                setLoadError(message || '');
+                signOutAccount(message);
               }}
               onRefresh={loadDashboard}
               onDirtyChange={setUnsaved}
             />
           )}
-          {active === 'doctor' && <DoctorView />}
-          {active === 'admin' && <AdminView />}
+          {user?.role === 'doctor' && !resetToken && active === 'doctor' && <DoctorView language={language} onSignOut={signOutAccount} />}
+          {user?.role === 'super_admin' && !resetToken && active === 'admin' && <AdminView language={language} onSignOut={signOutAccount} />}
         </main>
       </div>
 
       {/* Mobile Fixed Bottom Navigation (Height 60px + safe area) */}
       <nav
         aria-label="Primary navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#dce6df] grid grid-cols-5 h-[60px] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#dce6df] grid h-[60px] pb-safe no-print"
+        style={{ gridTemplateColumns: `repeat(${tabs.length + (moreItems.length > 0 ? 1 : 0)}, minmax(0, 1fr))` }}
       >
-        {([
-          { id: 'home', icon: Home },
-          { id: 'assistant', icon: Stethoscope },
-          { id: 'vitals', icon: Activity },
-          { id: 'medicines', icon: Pill },
-        ] as const).map(({ id, icon: Icon }) => {
+        {tabs.map(({ id, icon: Icon }) => {
           const isActive = active === id;
           return (
             <button
@@ -515,7 +611,7 @@ export default function App() {
             </button>
           );
         })}
-        <button
+        {moreItems.length > 0 && <button
           type="button"
           onClick={() => setDrawerOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
@@ -524,7 +620,7 @@ export default function App() {
         >
           <Menu className="w-5 h-5" />
           <span>More</span>
-        </button>
+        </button>}
       </nav>
 
       {/* Mobile Slide-Up Drawer for remaining sections */}
@@ -546,7 +642,7 @@ export default function App() {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
-              {SIDEBAR_ITEMS.filter((x) => !['home', 'assistant', 'vitals', 'medicines'].includes(x.id)).map(
+              {moreItems.map(
                 ({ id, icon: Icon }) => (
                   <button
                     key={id}

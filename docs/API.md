@@ -20,8 +20,10 @@ with `/api`. An error is `{ "error": "message" }`.
 | GET | `/health` | 503 while MongoDB cannot be reached |
 | GET | `/meta/districts` | |
 | GET | `/hospitals` | `q`, `district` and other filters; optional `limit` and `offset` |
-| POST | `/auth/register`, `/auth/login` | Return `token` and `user` |
-| GET, POST | `/admin/status`, `/admin/login`, `/admin/claim` | `claim` works in development only |
+| POST | `/auth/register`, `/auth/login` | Return `token` and `user`, and set the refresh cookie. `remember: true` keeps it when the browser closes |
+| POST | `/auth/refresh` | Uses the cookie. Returns `sessions`, with `token` and `user` for each kind. `as` asks for one: `patient`, `doctor`, `admin` or `family` |
+| GET | `/auth/me` | The signed-in person and what they may open |
+| POST | `/auth/logout` | Ends the session and removes its cookie. `as` as above, or `all` |
 | GET, POST | `/push/config`, `/push/action`, `/push/renew`, `/push/unsubscribe` | Used by the service worker |
 
 ## Patient
@@ -84,6 +86,8 @@ medicines, `strength`, `typicalDose` and `reminderTimes` are always empty, becau
 | PUT | `/admin/hospitals/:id`: only the fields to change. `lat` and `lng` can be `null` |
 | DELETE | `/admin/hospitals/:id` |
 | DELETE | `/admin/hospitals/delete-all`: `{ confirmation: "DELETE ALL HOSPITALS", expectedCount }`. 409 when the directory no longer has that many |
+
+Needs the saved role `super_admin`. Everyone else gets 403. The admin signs in at `/auth/login`.
 
 The admin sees totals, doctors, hospitals and admin actions, not patients' health records.
 

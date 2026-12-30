@@ -23,7 +23,7 @@ export const registerAccountSchema = z
     name: z.string().min(2).max(120),
     email,
     password: newPassword,
-    role: z.enum(['patient', 'doctor']).default('patient'),
+    role: z.enum(['user', 'doctor']).default('user'),
     registrationNumber: z.string().trim().max(60).optional(),
     specialization: z.string().trim().max(80).optional(),
   })
@@ -36,16 +36,20 @@ const registration = { email, registrationId: z.string().min(20).max(100) };
 export const resendRegistrationSchema = z.object(registration);
 export const finishRegistrationSchema = z.object({ ...registration, code: z.string().trim().regex(/^\d{6}$/) });
 
+const EMAIL_NEEDED = 'Please enter your email address.';
+const PASSWORD_NEEDED = 'Please enter your password.';
+
 export const signInSchema = z.object({
-  email,
-  password: z.string().min(1).max(128),
+  email: z
+    .string(EMAIL_NEEDED)
+    .trim()
+    .min(1, EMAIL_NEEDED)
+    .max(180, 'That email address is too long.')
+    .email('Please enter a complete email address, such as name@example.com.'),
+  password: z.string(PASSWORD_NEEDED).min(1, PASSWORD_NEEDED).max(128, 'That password is too long.'),
   code: z.string().trim().max(20).optional(), // Only with two-step sign-in
 });
 
 export const forgotPasswordSchema = z.object({ email });
 
 export const resetPasswordSchema = z.object({ token: z.string().min(20).max(600), password: newPassword });
-
-export const claimAdminSchema = z.object({ passcode: newPassword });
-
-export const signInAdminSchema = z.object({ passcode: z.string().min(1).max(128) });

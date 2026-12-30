@@ -5,7 +5,7 @@ import { consentsOf } from '../server/services/consents.ts';
 import { knownPerson } from '../server/services/assessment.ts';
 import { codeAt, matchingStep, stepNow } from '../server/services/twoFactor.ts';
 import { PNG, startFakeCloudinary } from './fakeCloudinary.ts';
-import { rawDatabase, startApp, type TestApp } from './helpers.ts';
+import { signInAdmin, rawDatabase, startApp, type TestApp } from './helpers.ts';
 
 type Person = Awaited<ReturnType<TestApp['registerPatient']>>;
 const ALL = { summaries: true, reports: true, vitals: true, medicines: true };
@@ -82,7 +82,7 @@ describe('profile, privacy and account', () => {
     app = await startApp({ env: cloud.env });
     asha = await app.registerPatient();
     bela = await app.registerPatient();
-    admin = (await call('POST', '/admin/login', undefined, { passcode: 'test-admin-passcode' })).body.token;
+    admin = await signInAdmin(app);
   });
   after(async () => {
     await app?.stop();

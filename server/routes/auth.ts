@@ -1,12 +1,12 @@
 import express from 'express';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
 import { closeStreamsOfSession } from '../family.ts';
 import {
-  adminLimit,
-  adminTotalLimit,
   loginAccountLimit,
   loginAddressLimit,
   otpLimit,
+  refreshLimit,
   registerEmailLimit,
   registerLimit,
   resetAccountLimit,
@@ -14,37 +14,55 @@ import {
 } from '../middleware/limits.ts';
 import {
   checkRecoveryAvailable,
+  publicUser,
   registerAccount,
   resetPassword,
   sendResetLink,
   signIn,
 } from '../services/accounts.ts';
-import { adminStatus, claimAdmin, signInAdmin, signInTestAdmin } from '../services/adminAuth.ts';
-import { verifyToken } from '../services/auth.ts';
+import { sessionIdOf, verifyToken } from '../services/auth.ts';
+import { findRecords } from '../repositories/records.ts';
+import { type Access, refreshAccess } from '../services/refresh.ts';
+import { audienceOf } from '../services/roles.ts';
+import { AUDIENCES, type Audience } from '../services/sessionPolicy.ts';
 import { finishRegistration, resendRegistrationCode, startRegistration } from '../services/registration.ts';
-import { deviceName, endSession } from '../services/sessions.ts';
-import { isTestAdminEmail, testAdminAvailable } from '../services/testAdmin.ts';
+import { deviceOf, endRefreshSession, endSession, type OpenedSession, sessionEnded } from '../services/sessions.ts';
 import { emailRequired } from '../utils/email.ts';
 import { route } from '../utils/http.ts';
 import { errorFields, logger } from '../utils/logger.ts';
+import { clearSessionCookie, readSessionCookie, setSessionCookie, startSession } from '../utils/sessionCookies.ts';
 import {
-  claimAdminSchema,
   finishRegistrationSchema,
   forgotPasswordSchema,
   registerAccountSchema,
   resendRegistrationSchema,
   resetPasswordSchema,
-  signInAdminSchema,
   signInSchema,
 } from '../validators/auth.ts';
 
 const router = express.Router();
 export default router;
 
+/**
+ * Puts the refresh token into its cookie, and everything else into the answer. A browser has one account at a time,
+ * so an account of another kind is signed out. A family member's sign-in is separate and stays.
+ */
+async function sendSignedIn(req: Request, res: Response, { session, ...answer }: { session: OpenedSession }, status = 200) {
+  for (const audience of AUDIENCES) {
+    const cookie = audience !== session.audience && audience !== 'family' && readSessionCookie(req, audience);
+    if (!cookie) continue;
+    const ended = await endRefreshSession(cookie);
+    if (ended) closeStreamsOfSession(ended.id);
+    clearSessionCookie(res, audience);
+  }
+  await startSession(req, res, session);
+  res.status(status).json(answer);
+}
+
 /** What is wrong with a new password, or a general message when something else is. */
 const passwordProblem = (error: { issues: Array<{ path: PropertyKey[]; message: string }> }, other: string) => {
   const [issue] = error.issues;
-  return error.issues.length === 1 && ['password', 'passcode'].includes(String(issue.path[0])) ? issue.message : other;
+  return error.issues.length === 1 && issue.path[0] === 'password' ? issue.message : other;
 };
 
 router.post(
@@ -59,7 +77,7 @@ router.post(
       });
     // No account exists, and nobody is signed in, until the code from the email was entered
     if (emailRequired()) return res.status(202).json(await startRegistration(parsed.data));
-    res.status(201).json(await registerAccount(parsed.data, deviceName(req.headers['user-agent'])));
+    await sendSignedIn(req, res, await registerAccount(parsed.data, deviceOf(req)), 201);
   }),
 );
 
@@ -80,7 +98,7 @@ router.post(
   route(async (req, res) => {
     const parsed = finishRegistrationSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Please enter the 6-digit code.' });
-    res.status(201).json(await finishRegistration(parsed.data, deviceName(req.headers['user-agent'])));
+    await sendSignedIn(req, res, await finishRegistration(parsed.data, deviceOf(req)), 201);
   }),
 );
 
@@ -90,24 +108,80 @@ router.post(
   loginAccountLimit,
   route(async (req, res) => {
     const parsed = signInSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Email and password are required.' });
-    const { email, password } = parsed.data;
-    if (testAdminAvailable(req) && isTestAdminEmail(email)) return res.json(await signInTestAdmin(email, password));
-    res.json(await signIn(parsed.data, deviceName(req.headers['user-agent'])));
+    if (!parsed.success) {
+      const nothing = !req.body?.email && !req.body?.password;
+      return res.status(400).json({ error: nothing ? 'Email and password are required.' : parsed.error.issues[0].message });
+    }
+    const result = await signIn(parsed.data, deviceOf(req));
+    if ('twoFactorRequired' in result) return res.json(result);
+    await sendSignedIn(req, res, result);
   }),
 );
 
-async function signOut(req: Request) {
-  const token = req.token!;
-  await endSession(token, verifyToken(token)?.exp ?? Date.now());
-  closeStreamsOfSession(token);
-  return { ok: true };
-}
+const kindOfSession = z.enum(['patient', 'doctor', 'admin', 'family']);
+const refreshSchema = z.object({ as: kindOfSession.optional() });
+const logoutSchema = z.object({ as: z.enum([...kindOfSession.options, 'all']).optional() });
+
+// The page asks this when it opens, and when its access token has expired. Without "as", for every kind of sign-in
+router.post(
+  '/auth/refresh',
+  refreshLimit,
+  route(async (req, res) => {
+    const parsed = refreshSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: 'Unknown kind of session.' });
+    const { as } = parsed.data;
+    const sessions: Partial<Record<Audience, Access>> = {};
+    for (const audience of as ? [as] : AUDIENCES) {
+      const cookie = readSessionCookie(req, audience);
+      if (!cookie) continue;
+      const refreshed = await refreshAccess(audience, cookie);
+      if (refreshed) {
+        setSessionCookie(res, refreshed.session);
+        sessions[audience] = refreshed.access;
+      } else clearSessionCookie(res, audience);
+    }
+    if (as && !sessions[as]) return res.status(401).json({ error: 'Your session has ended. Please sign in again.' });
+    res.json({ sessions });
+  }),
+);
+
+router.get(
+  '/auth/me',
+  route(async (req, res) => {
+    const { userId, role, doctorApproved } = req.account!;
+    const [user] = await findRecords('users', { _id: userId });
+    if (!user) return res.status(401).json({ error: 'Please sign in to continue.' });
+    res.json({ user: publicUser(user), permissions: { area: audienceOf(role), ...(role === 'doctor' ? { approved: doctorApproved } : {}) } });
+  }),
+);
 
 router.post(
   '/auth/logout',
   route(async (req, res) => {
-    res.json(await signOut(req));
+    const parsed = logoutSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: 'Unknown kind of session.' });
+    const header = req.headers.authorization;
+    const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const claims = verifyToken(token);
+    const as = parsed.data.as ?? ((claims && audienceOf(claims.role)) || 'patient');
+
+    let hadCookie = false;
+    for (const audience of as === 'all' ? AUDIENCES : [as]) {
+      const cookie = readSessionCookie(req, audience);
+      if (!cookie) continue;
+      hadCookie = true;
+      const ended = await endRefreshSession(cookie);
+      if (ended) closeStreamsOfSession(ended.id);
+      clearSessionCookie(res, audience);
+    }
+    const sessionId = sessionIdOf(token);
+    const open = (claims !== null || sessionId !== undefined) && !(await sessionEnded(token));
+    if (open) {
+      await endSession(token, claims?.exp ?? Date.now());
+      if (sessionId) closeStreamsOfSession(sessionId);
+    }
+    if (!hadCookie && !open) return res.status(401).json({ error: 'Please sign in to continue.' });
+    res.json({ ok: true });
   }),
 );
 
@@ -133,43 +207,5 @@ router.post(
       return res.status(400).json({ error: passwordProblem(parsed.error, 'This link is not complete.') });
     }
     res.json(await resetPassword(parsed.data));
-  }),
-);
-
-// ---------- Admin ----------
-router.post(
-  '/admin/logout',
-  route(async (req, res) => {
-    res.json(await signOut(req));
-  }),
-);
-
-router.get(
-  '/admin/status',
-  route(async (req, res) => {
-    res.json({ ...(await adminStatus()), emailLogin: testAdminAvailable(req) });
-  }),
-);
-
-router.post(
-  '/admin/claim',
-  adminLimit,
-  route(async (req, res) => {
-    const parsed = claimAdminSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: passwordProblem(parsed.error, 'Passcode must be at least 10 characters.') });
-    }
-    res.json(await claimAdmin(parsed.data));
-  }),
-);
-
-router.post(
-  '/admin/login',
-  adminLimit,
-  adminTotalLimit,
-  route(async (req, res) => {
-    const parsed = signInAdminSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Passcode is required.' });
-    res.json(await signInAdmin(parsed.data));
   }),
 );

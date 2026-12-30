@@ -1,4 +1,5 @@
 import { AiKeyState } from '../models/index.ts';
+import { ONE_GROUP } from './config.ts';
 import { cooldownMs, type FailureCategory, type KeyStateName } from './failures.ts';
 
 /** After this many failures in a row, a cooldown is followed by one trial request instead of all of them. */
@@ -33,14 +34,16 @@ export interface Lease {
 const states = () => AiKeyState.collection as unknown as import('mongoose').mongo.Collection<StateRecord>;
 
 export const stateId = (keyId: string, model: string) => `${keyId}:${model}`;
-export const projectId = (model: string) => `project:${model}`;
+/** The record for a limit that all keys of one quota group share. */
+export const groupId = (group: string, model: string) => (group === ONE_GROUP ? `project:${model}` : `project:${group}:${model}`);
 
 const known = new Set<string>();
+const STARTED_AT = Date.now();
 
 async function addMissing(ids: string[], model: string): Promise<void> {
   try {
     await states().bulkWrite(
-      ids.map((_id) => ({
+      ids.map((_id, i) => ({
         updateOne: {
           filter: { _id },
           update: {
@@ -50,7 +53,7 @@ async function addMissing(ids: string[], model: string): Promise<void> {
               failures: 0,
               cooldownUntil: 0,
               probeUntil: 0,
-              lastUsedAt: 0,
+              lastUsedAt: i, // New keys take their first turns in the order of their numbers
               lastSuccessAt: 0,
               lastFailureAt: 0,
               lastCategory: '',
@@ -67,14 +70,29 @@ async function addMissing(ids: string[], model: string): Promise<void> {
   } catch (err) {
     if ((err as { code?: number }).code !== 11000) throw err; // Another request added it at the same moment
   }
+  // Somebody may have repaired a refused key before restarting the server. One request finds out
+  await states().updateMany(
+    { _id: { $in: ids }, state: 'INVALID', lastFailureAt: { $lt: STARTED_AT } },
+    { $set: { cooldownUntil: 0 } },
+  );
   for (const id of ids) known.add(id);
 }
 
 /**
- * Takes the usable record that has waited longest, which gives every key its turn. Choosing and marking
- * happen in one step in the database, so two requests or servers cannot both get the same trial.
+ * Takes the usable record that has waited longest, so each request starts at the key after the last one used.
+ * Choosing and marking happen in one step in the database, so two requests or servers cannot both get the same trial.
  */
-export async function take(ids: string[], model: string, trialMs: number): Promise<Lease | null> {
+export function take(ids: string[], model: string, trialMs: number): Promise<Lease | null> {
+  // When two choices collide, MongoDB repeats the second on the same key instead of looking for the next one. So the
+  // choices of this server, about a millisecond each, go one after another. The requests to Google do not wait here
+  const choice = lastChoice.then(() => choose(ids, model, trialMs));
+  lastChoice = choice.catch(() => undefined);
+  return choice;
+}
+
+let lastChoice: Promise<unknown> = Promise.resolve();
+
+async function choose(ids: string[], model: string, trialMs: number): Promise<Lease | null> {
   if (ids.length === 0) return null;
   if (ids.some((id) => !known.has(id))) await addMissing(ids, model);
   const now = Date.now();
@@ -83,7 +101,7 @@ export async function take(ids: string[], model: string, trialMs: number): Promi
     [
       {
         $set: {
-          lastUsedAt: now,
+          lastUsedAt: { $toLong: '$$NOW' }, // The clock of the database, so that all servers agree on the order
           requests: { $add: ['$requests', 1] },
           probeUntil: { $cond: [NEEDS_TRIAL, now + trialMs, 0] },
         },

@@ -21,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ApiError, apiFetch, canRetryLater, getAuthToken, getFamilyToken, setFamilyToken, signOutFamily } from '../lib/api';
+import { RememberMe } from './RememberMe';
 import { FAMILY_I18N } from '../lib/familyI18n';
 import { useCooldown } from '../lib/useCooldown';
 import { STATUS_TEXT } from '../lib/i18n';
@@ -190,6 +191,8 @@ export function FamilyView({
   const [savingMed, setSavingMed] = useState(false);
 
   // Reports
+  // On: family members sign in on their own phone, for reminders
+  const [remember, setRemember] = useState(true);
   const [reportRange, setReportRange] = useState<'weekly' | 'monthly'>('weekly');
   const [reportData, setReportData] = useState<ReportPayload | null>(null);
 
@@ -515,6 +518,7 @@ export function FamilyView({
           deviceLabel: deviceLabel.trim() || undefined,
           platform: 'android',
           acceptInvitation: true,
+          remember,
           consent: joinConsent,
         }),
       });
@@ -1228,6 +1232,7 @@ export function FamilyView({
                     <span>{t.labels[row.label]}</span>
                   </label>
                 ))}
+                <RememberMe checked={remember} onChange={setRemember} language={language} />
                 <button
                   type="submit"
                   disabled={verifyingOtp || otpCode.length !== 6}
@@ -1504,6 +1509,7 @@ export function FamilyView({
                 </label>
               ))}
             </div>
+            <RememberMe checked={remember} onChange={setRemember} language={language} />
             <button
               type="submit"
               disabled={verifyingOtp || otpCode.length !== 6}

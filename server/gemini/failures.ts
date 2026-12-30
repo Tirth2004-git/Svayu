@@ -17,7 +17,29 @@ export interface Failure {
   retryAfterMs?: number;
   /** A daily or paid allowance, which does not come back within minutes. */
   longLasting?: boolean;
+  /** Google's own codes, such as UNAVAILABLE. Never its text. */
+  providerCode?: string;
+  quotaId?: string;
 }
+
+const MEANING: Record<FailureCategory, string> = {
+  rate_limited: 'Rate limit, with no quota named',
+  project_quota: 'The quota of the Google project is used up',
+  project_blocked: 'Billing or access of the Google project is blocked',
+  invalid_key: 'The key is invalid, expired or revoked',
+  permission: 'The key may not use this model or service',
+  server_error: 'Google had a temporary problem',
+  network: 'Google could not be reached',
+  timeout: 'No answer in time',
+  request_refused: 'Google refused the request itself',
+  unknown: 'Unexpected error',
+};
+/** For logs and saved records. */
+export const describeFailure = ({ category, quotaId }: Failure) => MEANING[category] + (quotaId ? ` (${quotaId})` : '');
+
+// Only words of these kinds are kept, because the rest of an error can quote a patient
+const RPC_CODE = /"status"\s*:\s*"(INVALID_ARGUMENT|FAILED_PRECONDITION|OUT_OF_RANGE|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ABORTED|ALREADY_EXISTS|RESOURCE_EXHAUSTED|CANCELLED|DATA_LOSS|UNKNOWN|INTERNAL|UNIMPLEMENTED|UNAVAILABLE|DEADLINE_EXCEEDED)"/;
+const QUOTA_ID = /"quotaId"\s*:\s*"([A-Za-z]{5,80}(?:-[A-Za-z]{1,30})?)"/;
 
 export type KeyStateName = 'AVAILABLE' | 'RATE_LIMITED' | 'TEMPORARILY_UNAVAILABLE' | 'INVALID' | 'DISABLED';
 
@@ -25,6 +47,8 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const LONGEST_WAIT = 24 * HOUR;
+/** In practice for ever: a corrected key is a new key, with a record of its own. A restart also tries it again. */
+const UNTIL_CORRECTED = 365 * 24 * HOUR;
 
 /**
  * What a failure means for the key: its state, and the first and longest cooldown.
@@ -35,8 +59,8 @@ export const KEY_EFFECTS: Partial<Record<FailureCategory, { state: KeyStateName;
   server_error: { state: 'TEMPORARILY_UNAVAILABLE', first: SECOND, longest: MINUTE },
   network: { state: 'TEMPORARILY_UNAVAILABLE', first: SECOND, longest: MINUTE },
   timeout: { state: 'TEMPORARILY_UNAVAILABLE', first: SECOND, longest: MINUTE },
-  // Tried again now and then, because a key can be repaired in Google's console
-  invalid_key: { state: 'INVALID', first: HOUR, longest: 6 * HOUR },
+  invalid_key: { state: 'INVALID', first: UNTIL_CORRECTED, longest: UNTIL_CORRECTED },
+  // Tried again now and then, because access can be given in Google's console
   permission: { state: 'DISABLED', first: HOUR, longest: 6 * HOUR },
 };
 
@@ -80,7 +104,13 @@ export function classifyFailure(err: unknown): Failure {
   }
 
   const body = `${message} ${JSON.stringify(error ?? '')}`;
-  const failure = (category: FailureCategory, more: Partial<Failure> = {}): Failure => ({ category, status, ...more });
+  const failure = (category: FailureCategory, more: Partial<Failure> = {}): Failure => ({
+    category,
+    status,
+    providerCode: RPC_CODE.exec(body)?.[1],
+    quotaId: QUOTA_ID.exec(body)?.[1],
+    ...more,
+  });
 
   if (status === 429) {
     const retryAfterMs = requestedWait(headers, body);

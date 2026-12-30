@@ -10,6 +10,7 @@ import { HttpError } from '../utils/http.ts';
 import type { registerAccountSchema } from '../validators/auth.ts';
 import { checkNewAccount, createAccount, type NewAccount } from './accounts.ts';
 import { hashPassword, verifyPassword } from './auth.ts';
+import type { Device } from './sessions.ts';
 
 /** Time to finish, new codes included. */
 const KEEP_MS = 30 * 60_000;
@@ -94,7 +95,7 @@ export async function resendRegistrationCode(input: { email: string; registratio
   return { ok: true, expiresInSeconds: CODE_MS / 1000, resendInSeconds: COOLDOWN_MS / 1000 };
 }
 
-export async function finishRegistration(input: { email: string; registrationId: string; code: string }, device: string) {
+export async function finishRegistration(input: { email: string; registrationId: string; code: string }, device: Device) {
   const id = emailLookup(input.email);
   const mine = { _id: id as never, ticketHash: hashTicket(input.registrationId) };
   // Counted before the code is compared, so that many guesses at the same moment cannot pass the limit

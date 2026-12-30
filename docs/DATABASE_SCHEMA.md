@@ -76,7 +76,7 @@ disagree with the first, and a patient could be reminded at the wrong time.
 | `email` | String | Yes | Sealed | Valid email, up to 180, saved in lower case |
 | `emailLookup` | String | No | Readable | Keyed hash of the email, made by the server |
 | `name` | String | Yes | Sealed | 2 to 120 characters |
-| `role` | String | Yes | Readable | `patient`, `doctor`, `admin`. Chosen at registration (`patient` or `doctor`), then fixed |
+| `role` | String | Yes | Readable | `user`, `doctor`, `super_admin`. Registration gives `user` or `doctor`, then fixed. A unique index allows one `super_admin` |
 | `accountStatus` | String | No | Readable | `active`, `disabled` |
 | `passwordHash` | String | Yes | Sealed | scrypt, 64 bytes. Never returned |
 | `passwordSalt` | String | Yes | Sealed | 16 random bytes. Never returned |

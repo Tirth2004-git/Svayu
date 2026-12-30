@@ -11,15 +11,12 @@ const scrypt = promisify(crypto.scrypt) as (
 /** Marks hashes made with the current, slower settings. Hashes without it are older and still accepted. */
 const CURRENT = 'v2:';
 const COST = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
-export const SESSION_MS = 24 * 60 * 60 * 1000;
 
 export interface SessionClaims {
   userId: string;
   role: UserRole;
   /** Must equal the account's own number. Older tokens have none, which counts as 0. */
   sessionVersion: number;
-  /** Admin only: which passcode the session was opened with. */
-  passcodeMark?: string;
   /** The entry in the list of signed-in devices. */
   sessionId?: string;
   exp: number;
@@ -49,11 +46,6 @@ export async function passwordMatches(user: UserAccount | undefined, password: s
   return (await verifyPassword(password, passwordHash, passwordSalt)) && Boolean(user);
 }
 
-export function sameSecret(a: string, b: string): boolean {
-  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
-  return crypto.timingSafeEqual(digest(a), digest(b));
-}
-
 // ---------- Session tokens ----------
 /** Checked at startup, so a missing secret can never fall back to something guessable. */
 function sessionSecret(): string {
@@ -72,23 +64,23 @@ export function signatureMatches(body: string, signature: string): boolean {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
-export function signToken(claims: Omit<SessionClaims, 'exp'>): string {
-  const body = Buffer.from(JSON.stringify({ ...claims, exp: Date.now() + SESSION_MS })).toString('base64url');
+export function signToken(claims: SessionClaims): string {
+  const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
   return `${body}.${signBody(body)}`;
 }
 
 /** Checks the signature and expiry only. middleware/auth.ts also checks that the account still exists. */
-export function verifyToken(token: string): SessionClaims | null {
+export function verifyToken(token: string, { evenExpired = false } = {}): SessionClaims | null {
   const [body, signature, extra] = token.split('.');
   if (!body || !signature || extra !== undefined || !signatureMatches(body, signature)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (!parsed.exp || parsed.exp < Date.now()) return null;
+    if (!parsed.exp || (parsed.exp < Date.now() && !(evenExpired && parsed.sessionId))) return null;
     return {
       userId: String(parsed.userId),
-      role: parsed.role as UserRole,
+      // Sessions from before the roles were renamed go on. accountOf() refuses any role the account does not have
+      role: parsed.role === 'patient' ? 'user' : (parsed.role as UserRole),
       sessionVersion: Number(parsed.sessionVersion ?? 0),
-      passcodeMark: parsed.passcodeMark ? String(parsed.passcodeMark) : undefined,
       sessionId: parsed.sessionId ? String(parsed.sessionId) : undefined,
       exp: Number(parsed.exp),
     };
@@ -96,6 +88,9 @@ export function verifyToken(token: string): SessionClaims | null {
     return null;
   }
 }
+
+/** The entry in the list of signed-in devices, also from a family token or one that has just expired. */
+export const sessionIdOf = (token: string) => verifyToken(token.replace(/^fam\./, ''), { evenExpired: true })?.sessionId;
 
 // ---------- Password reset links ----------
 export const RESET_MS = 30 * 60_000;

@@ -1,3 +1,4 @@
+export { AiFailure } from './AiFailure.ts';
 export { AiKeyState } from './AiKeyState.ts';
 export { AuditLog } from './AuditLog.ts';
 export { DoctorGrant, DoctorSummary } from './DoctorSummary.ts';

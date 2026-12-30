@@ -13,7 +13,7 @@
     "test": "tsx tests/run.ts",
     "test:privacy": "tsx tests/run.ts tests/privacy.test.ts",
     "migrate:mongodb": "tsx scripts/migrate-json-to-mongodb.ts",
-    "admin:test": "tsx scripts/create-test-admin.ts",
+    "migrate:roles": "tsx scripts/migrate-roles.ts",
     "push:keys": "web-push generate-vapid-keys"
   },
   "dependencies": {

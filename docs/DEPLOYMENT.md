@@ -43,8 +43,13 @@ npm run migrate:mongodb
 2. Set the environment variables from `.env.example` in the host's own settings.
 3. Serve over HTTPS behind one proxy. With another number of proxies, change `trust proxy` in `server/app.ts`.
 4. Use `/api/health` as the health check. It answers 503 while MongoDB cannot be reached.
-5. Keep **one** copy of the server running all the time. Rate limits, live family updates and the reminder checks
+5. Sign-in cookies need `NODE_ENV=production` and HTTPS, and the app and its API at one address. No cookie domain or CORS
+   setting is needed. Session lengths can be changed with the five settings in `docs/AUTHENTICATION_SECURITY.md`.
+   Changing `SESSION_SECRET` signs everyone out.
+6. Keep **one** copy of the server running all the time. Rate limits, live family updates and the reminder checks
    run inside that one process. Hosting that sleeps sends no reminders.
+
+7. Make the Super Admin and move the saved roles: see section 8 of [AUTHENTICATION_SECURITY.md](AUTHENTICATION_SECURITY.md).
 
 On SIGTERM the server finishes the requests under way, closes MongoDB and exits within 10 seconds.
 
@@ -66,7 +71,7 @@ host's log service, and set alerts for:
 | --- | --- |
 | `request_failed` | An unexpected error. `requestId` matches the `X-Request-Id` response header |
 | `database_disconnected` | MongoDB cannot be reached |
-| `ai_key_refused` | Gemini refused the key named in `key`, such as `KEY_2`. It is switched off and tried again after an hour or more |
+| `ai_key_refused` | Gemini refused the key named in `key`, such as `KEY_2`. `invalid_key` stays off until the key is replaced or the server restarts, `permission` is tried again after an hour or more |
 | `ai_limit_reached` | A quota or billing limit of the Google project. AI is paused for that model |
 | `ai_unavailable` | A patient got no AI answer. `reason` says why |
 | `upload_not_stored`, `file_deletion_failed` | Cloudinary problems. Failed deletions are tried again every 10 minutes |
