@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { dropDatabase, newDatabaseUrl, TEST_KEY, TEST_SESSION_SECRET } from './helpers.ts';
+import { ADMIN, BOOTSTRAP, dropDatabase, newDatabaseUrl, TEST_KEY, TEST_SESSION_SECRET } from './helpers.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OLD_STORE_MARKER = 'old-health-records';
@@ -16,15 +16,13 @@ const PUBLIC = new Set([
   'GET /api/health',
   'GET /api/meta/districts',
   'GET /api/hospitals',
-  'GET /api/admin/status',
-  'POST /api/admin/claim',
-  'POST /api/admin/login',
   'POST /api/auth/register',
   'POST /api/auth/register/resend',
   'POST /api/auth/register/verify',
   'POST /api/auth/login',
   'POST /api/auth/forgot-password',
   'POST /api/auth/reset-password',
+  'POST /api/auth/refresh', // Checked by its cookie instead (see persistent-sessions.test.ts)
   'POST /api/family/otp/send',
   'POST /api/family/otp/verify',
   // Checked by device address or one-time token instead (see push-reminders.test.ts)
@@ -102,7 +100,7 @@ async function waitReady(server: { base: string; log: string }) {
   throw new Error(`Server did not start:\n${server.log}`);
 }
 
-const dev = startServer(4311, { OTP_LOG_TO_CONSOLE: 'true' });
+const dev = startServer(4311, { OTP_LOG_TO_CONSOLE: 'true', ...BOOTSTRAP });
 const prod = startServer(4312, { NODE_ENV: 'production', OTP_LOG_TO_CONSOLE: 'true' });
 
 async function call(method: string, url: string, token?: string, body?: unknown, base = dev.base) {
@@ -140,7 +138,7 @@ function allRoutes(): string[] {
   ];
 }
 
-async function register(name: string, role: 'patient' | 'doctor' = 'patient') {
+async function register(name: string, role: 'user' | 'doctor' = 'user') {
   const res = await call('POST', '/api/auth/register', undefined, {
     name,
     email: `${name.toLowerCase()}@example.test`,
@@ -196,7 +194,7 @@ before(async () => {
   alice = await register('Alice');
   bob = await register('Bob');
   doctor = await register('Drtest', 'doctor');
-  adminToken = (await call('POST', '/api/admin/claim', undefined, { passcode: 'test-passcode' })).json.token;
+  adminToken = (await call('POST', '/api/auth/login', undefined, ADMIN)).json.token;
 });
 
 test('every non-public route refuses a caller with no login or a forged token', async () => {

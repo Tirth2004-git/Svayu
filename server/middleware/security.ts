@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { RequestHandler } from 'express';
 import helmet from 'helmet';
 import { logger } from '../utils/logger.ts';
+import { requestContext } from '../utils/requestContext.ts';
 
 const PRODUCTION = process.env.NODE_ENV === 'production';
 
@@ -73,5 +74,5 @@ export const logRequests: RequestHandler = (req, res, next) => {
     if (res.statusCode >= 500) logger.error('request', fields);
     else logger.info('request', fields);
   });
-  next();
+  requestContext.run({ requestId: req.requestId }, () => next());
 };

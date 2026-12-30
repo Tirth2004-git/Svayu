@@ -1,5 +1,6 @@
 export type Language = 'en' | 'gu' | 'hi';
-export type UserRole = 'patient' | 'doctor' | 'admin';
+/** `user` is every normal account. There is one `super_admin`, see services/superAdmin.ts. */
+export type UserRole = 'user' | 'doctor' | 'super_admin';
 
 export interface PatientAddress {
   countryCode: string;
@@ -506,7 +507,7 @@ export interface DoctorSummaryRecord {
 export interface AuditLog {
   id: string;
   timestamp: string;
-  actorRole: UserRole | 'family_member' | 'caregiver';
+  actorRole: 'patient' | 'doctor' | 'admin' | 'family_member' | 'caregiver';
   actorId?: string;
   outcome?: 'allowed' | 'refused';
   actorName: string;

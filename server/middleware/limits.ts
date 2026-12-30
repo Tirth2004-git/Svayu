@@ -39,6 +39,8 @@ export const apiLimit = limit('api', MINUTE, 600, 'Too many requests. Please wai
 /** Wrong passwords for one account from anywhere, so guessing cannot be spread over many addresses. */
 export const loginAccountLimit = limit('login_account', 15 * MINUTE, 10, WAIT, (req) => `account:${email(req)}`, true);
 export const loginAddressLimit = limit('login_address', 15 * MINUTE, 50, WAIT, undefined, true);
+/** Every page that is opened asks once, and later every few minutes. */
+export const refreshLimit = limit('refresh', MINUTE, 120, 'Too many requests. Please wait a minute and try again.');
 export const registerLimit = limit(
   'register',
   60 * MINUTE,
@@ -69,9 +71,6 @@ export const exportLimit = limit(
   'You have downloaded your data many times this hour. Please try again later.',
   (req) => `export:${req.account?.userId}`,
 );
-export const adminLimit = limit('admin_login', 15 * MINUTE, 10, WAIT, undefined, true);
-/** The passcode is shared, so guesses spread over many addresses are counted together as well. */
-export const adminTotalLimit = limit('admin_login_total', 15 * MINUTE, 100, WAIT, () => 'admin', true);
 export const otpLimit = limit('otp', 15 * MINUTE, 30, WAIT);
 /** AI answers cost money, so each patient has a generous hourly allowance. */
 export const aiLimit = limit(

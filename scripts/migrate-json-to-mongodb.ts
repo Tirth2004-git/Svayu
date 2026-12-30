@@ -105,6 +105,10 @@ function canonical(value: unknown): string {
 
 // ---------- Reading the file ----------
 function readRows(key: RecordKey, value: unknown): Row[] {
+  // The file calls normal accounts "patient". It can never bring an administrator
+  if (key === 'users' && Array.isArray(value)) {
+    return value.map((u) => (['patient', 'admin', 'super_admin'].includes(u?.role) ? { ...u, role: 'user' } : u));
+  }
   if (Array.isArray(value)) return value;
   if (!value || typeof value !== 'object') return [];
   const idField = key === 'patientProfiles' ? 'id' : 'patientId';
@@ -480,7 +484,7 @@ function restoreBackup(file: string, target: string | undefined) {
 // ---------- Records from before sign-in ----------
 /** Gives the records kept without an account to one patient, who must already have an account. */
 async function assignUnclaimed(email: string, report: Report, dryRun: boolean) {
-  const [user] = await findRecords('users', { emailLookup: emailLookup(email), role: 'patient' });
+  const [user] = await findRecords('users', { emailLookup: emailLookup(email), role: { $in: ['user', 'patient'] } });
   if (!user)
     throw new Error(
       'No patient account uses the email given in --assign-unclaimed-to. Create it first, then run this again.',

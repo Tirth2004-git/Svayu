@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { withholdDosesInDiet } from '../server/services/aiSafety.ts';
 import { PNG, startFakeCloudinary } from './fakeCloudinary.ts';
-import { type FakeAi, startApp, startFakeAi, type TestApp } from './helpers.ts';
+import { signInAdmin, type FakeAi, startApp, startFakeAi, type TestApp } from './helpers.ts';
 import { ageOn } from '../server/services/patientDefaults.ts';
 
 describe('modules', () => {
@@ -29,7 +29,7 @@ describe('modules', () => {
     app = await startApp({ aiUrl: ai.url, env: cloud.env });
     asha = (await app.registerPatient()).token;
     bela = (await app.registerPatient()).token;
-    admin = (await call('POST', '/api/admin/login', { passcode: 'test-admin-passcode' })).token;
+    admin = await signInAdmin(app);
   });
   after(async () => {
     await app?.stop();

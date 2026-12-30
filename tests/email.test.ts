@@ -75,7 +75,7 @@ describe('registration by email', () => {
     assert.ok(!JSON.stringify(started.body).includes(code));
 
     const raw = await rawDatabase(app.mongoUrl);
-    assert.equal(raw.users.length, 0);
+    assert.ok(raw.users.every((u) => u.role === 'super_admin')); // Only the one made at the start
     const [pending] = raw.pending_registrations;
     assert.ok(pending.codeHash && !JSON.stringify(raw.pending_registrations).match(new RegExp(`"${code}"|asha|${started.body.registrationId}`)));
     const signIn = () => post('/api/auth/login', { email, password: PASSWORD });
@@ -187,7 +187,7 @@ describe('when Brevo refuses', () => {
     try {
       const res = await app.request('POST', '/api/auth/register', { body: { name: 'Name', email: 'a@example.com', password: PASSWORD } });
       assert.equal(res.status, 503);
-      assert.equal((await rawDatabase(app.mongoUrl)).users.length, 0);
+      assert.ok((await rawDatabase(app.mongoUrl)).users.every((u) => u.role === 'super_admin'));
     } finally {
       await app.stop();
     }

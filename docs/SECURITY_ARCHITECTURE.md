@@ -14,9 +14,9 @@ someone may hold a working database password.
 
 | Person | Signs in with | Session | State |
 | --- | --- | --- | --- |
-| Patient, doctor | Email and password | 24 hours | Exists |
-| Admin | One shared passcode | 24 hours | Exists. Own accounts proposed (Q5) |
-| Family member, caregiver | Phone and a 6-digit SMS code | 7 days | Exists. Needs an SMS provider |
+| Patient, doctor | Email and password | Up to 30 days | Exists |
+| Super Admin | Email and password, one account | Up to 12 hours | Exists |
+| Family member, caregiver | Phone and a 6-digit SMS code | Up to 30 days | Exists. Needs an SMS provider |
 
 Passwords and codes are stored only as scrypt hashes, each with its own random salt. Tokens are signed with
 HMAC-SHA256. The account is read again on every request, so a disabled account stops working at once.
@@ -26,7 +26,7 @@ HMAC-SHA256. The account is read again on every request, so a disabled account s
 | Change | How | Finding |
 | --- | --- | --- |
 | End sessions early | `sessionVersion` in the account and token. They must match. A token without one counts as 0, so nobody is signed out by the update | S2 |
-| End admin sessions when the passcode changes | The token carries a keyed fingerprint of the current passcode setting | S2 |
+| End admin sessions when the password changes | `sessionVersion`, as for every account | S2 |
 | Stronger passwords | At least 10 characters for new passwords, and refuse common ones. Old passwords still work | S6 |
 | Password reset | One-use link by email, valid 30 minutes. The answer never says whether the account exists | S6 |
 | Live stream ticket | One use, 60 seconds, instead of the session token in the address | S4 |
@@ -228,9 +228,8 @@ about these transfers. Whether that satisfies Indian data protection law needs a
 ## 13. Remaining risks
 
 - The server holds the key while running. Whoever takes over the server can read everything.
-- The shared admin passcode does not show who acted, until Q5 is done.
-- Session tokens are kept by the browser page. A successful script attack could use them, so the content security policy
-  matters.
+- The page holds an access token for 15 minutes at a time. A successful script attack could use it, or ask for a new one
+  while the page is open, so the content security policy matters. It cannot read the refresh cookie.
 - The family page keeps its last data and unsent answers in the browser's local storage, unencrypted, for offline use.
   Anyone using the same browser profile could read them.
 - Nothing here has been checked by an outside security tester. That should happen before real patients join.

@@ -1,6 +1,5 @@
 import type { Request, RequestHandler } from 'express';
 import { accountOf } from '../services/accounts.ts';
-import { isAdminSession } from '../services/adminAuth.ts';
 import type { UserRole } from '../types.ts';
 import { route } from '../utils/http.ts';
 
@@ -20,15 +19,15 @@ export const PUBLIC_API_ROUTES = new Set([
   'GET /health',
   'GET /meta/districts',
   'GET /hospitals',
-  'GET /admin/status',
-  'POST /admin/claim',
-  'POST /admin/login',
   'POST /auth/register',
   'POST /auth/register/resend',
   'POST /auth/register/verify',
   'POST /auth/login',
   'POST /auth/forgot-password',
   'POST /auth/reset-password',
+  // These two check the session's own cookie. Signing out must also work once the access token has expired
+  'POST /auth/refresh',
+  'POST /auth/logout',
   // Called by the service worker with no app open. These routes check their own device or
   // one-time action token.
   'GET /push/config',
@@ -37,17 +36,15 @@ export const PUBLIC_API_ROUTES = new Set([
   'POST /push/unsubscribe',
 ]);
 
-// Sessions are checked against the database on every request, so signing out, a new password or
-// passcode, and a removed or disabled account all count immediately.
+// Sessions are checked against the database on every request, so signing out, a new password,
+// a changed role, and a removed or disabled account all count immediately.
 async function resolveAccount(req: Request): Promise<Request['account']> {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) return undefined;
   const token = header.slice(7).trim();
   req.token = token;
   const user = await accountOf(token);
-  if (!user) {
-    return (await isAdminSession(token)) ? { userId: 'admin-root', role: 'admin', name: 'Svayu Admin' } : undefined;
-  }
+  if (!user) return undefined;
   return {
     userId: user.id,
     role: user.role,
@@ -57,34 +54,49 @@ async function resolveAccount(req: Request): Promise<Request['account']> {
 }
 
 function requiredRole(path: string): UserRole {
-  if (path.startsWith('/admin/')) return 'admin';
+  if (path.startsWith('/admin/')) return 'super_admin';
   if (path.startsWith('/doctor/')) return 'doctor';
-  return 'patient';
+  return 'user';
 }
+
+const SIGN_IN = { error: 'Please sign in to continue.' };
+const NOT_ALLOWED = { error: 'This account is not allowed to use this feature.' };
+
+/** Lets signed-in people through, and says who they are in req.account. */
+export const requireAuth: RequestHandler = (req, res, next) =>
+  route(async () => {
+    req.account = await resolveAccount(req);
+    if (!req.account) return res.status(401).json(SIGN_IN);
+    next();
+  })(req, res, next);
+
+/** For the admin routes. guardApi has checked this already; this keeps them closed if that list is ever wrong. */
+export const requireSuperAdmin: RequestHandler = (req, res, next) => {
+  if (!req.account) return res.status(401).json(SIGN_IN);
+  if (req.account.role !== 'super_admin') return res.status(403).json(NOT_ALLOWED);
+  next();
+};
 
 export const guardApi: RequestHandler = (req, res, next) => {
   // Express ignores letter case and a trailing slash when it matches a route, so this must too
   const path = req.path.toLowerCase().replace(/\/$/, '');
   if (PUBLIC_API_ROUTES.has(`${req.method} ${path}`)) return next();
   if (path.startsWith('/family/')) return next(); // guarded inside createFamilyRouter
-  return route(async () => {
-    const account = await resolveAccount(req);
-    if (!account) return res.status(401).json({ error: 'Please sign in to continue.' });
-    // Anyone may sign out, also a doctor who is not approved yet
-    if (path === '/auth/logout') return next();
-    if (account.role !== requiredRole(`${path}/`)) {
-      return res.status(403).json({ error: 'This account is not allowed to use this feature.' });
-    }
+  requireAuth(req, res, (err) => {
+    if (err) return next(err);
+    const account = req.account!;
+    // Open to every role, also to a doctor who is not approved yet
+    if (path === '/auth/me') return next();
+    if (account.role !== requiredRole(`${path}/`)) return res.status(403).json(NOT_ALLOWED);
     if (account.role === 'doctor' && !account.doctorApproved) {
       return res.status(403).json({ error: 'Your doctor account is waiting for admin approval.' });
     }
-    req.account = account;
     next();
-  })(req, res, next);
+  });
 };
 
 /** The signed-in patient's own id. It never comes from the request's body or address. */
 export function getPatientId(req: Request): string {
-  if (req.account?.role !== 'patient') throw new Error('getPatientId called without a signed-in patient');
+  if (req.account?.role !== 'user') throw new Error('getPatientId called without a signed-in patient');
   return req.account.userId;
 }

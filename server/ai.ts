@@ -1,4 +1,5 @@
-import { GoogleGenAI, type Interactions } from '@google/genai';
+import type { Interactions } from '@google/genai';
+import { askGemini, SPEECH_MODEL, TEXT_MODEL } from './gemini/service.ts';
 import { isUnsafePainkiller, matchesAllergy, withholdDosesIn, withholdDosesInDiet, withholdLikelihoods } from './services/aiSafety.ts';
 import { checkedStatus } from './services/labStatus.ts';
 import { selectRelevantFoodsFromDB } from './nutritionDb.ts';
@@ -18,17 +19,6 @@ import type {
   VitalRecord,
 } from './types.ts';
 
-function getAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
-
 const LANG_LABEL: Record<Language, string> = {
   en: 'English',
   gu: 'Gujarati (ગુજરાતી script, simple everyday language)',
@@ -46,12 +36,13 @@ interface AnswerSchema {
 }
 
 type JsonRequest = Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming & {
+  model: string;
   response_format: { schema: AnswerSchema };
 };
 
 /** Asks for an answer that follows the request's schema. Returns null when it is not valid JSON. */
-async function askForJson(ai: GoogleGenAI, request: JsonRequest): Promise<unknown> {
-  const { output_text } = await ai.interactions.create(request);
+async function askForJson(request: JsonRequest, options?: { slow?: boolean }): Promise<unknown> {
+  const { output_text } = await askGemini(request, options);
   try {
     const text = (output_text ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
     const answer: unknown = JSON.parse(text);
@@ -186,7 +177,6 @@ export interface AssistantResponse {
 const VALID_HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export async function runMedicalAssistant(input: AssistantTurnInput): Promise<AssistantResponse> {
-  const ai = getAIClient();
   const userTurns = input.history.filter((m) => m.role === 'user').length + 1;
   const shouldAnalyze = Boolean(input.forceAnalysis) || userTurns >= 2;
 
@@ -290,8 +280,8 @@ SAFETY RULES (NON-NEGOTIABLE):
   }
   assistantBlocks.push({ type: 'text', text: promptContext });
 
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     system_instruction: systemInstruction,
     input: assistantBlocks,
     store: false,
@@ -445,7 +435,7 @@ SAFETY RULES (NON-NEGOTIABLE):
         ],
       },
     },
-  });
+  }, { slow: Boolean(input.imageBase64) });
 
   const parsed = answer as AssistantResponse | null;
   if (!parsed) {
@@ -570,7 +560,6 @@ export async function analyzeMedicalReportAI(params: {
   patientContext: string;
   trustedInformation: string;
 }): Promise<ReportAnalysisOutput> {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
 
   const blocks: Array<
@@ -611,8 +600,8 @@ Checked information about these tests:
 ${params.trustedInformation}`,
   });
 
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: blocks,
     store: false,
     response_format: {
@@ -657,7 +646,7 @@ ${params.trustedInformation}`,
         ],
       },
     },
-  });
+  }, { slow: true });
 
   const parsed = answer as ReportAnalysisOutput | null;
   if (!parsed) throw new Error('Could not parse medical report analysis');
@@ -698,7 +687,6 @@ export async function analyzeFoodAI(params: {
   imageBase64?: string;
   mimeType?: string;
 }): Promise<FoodAnalysisOutput> {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
   const blocks: Array<
     { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
@@ -718,8 +706,8 @@ Food query / portion hint: ${params.query || 'Analyze the uploaded meal photo ca
 Clearly note this is an estimate based on visual appearance or typical Indian/Gujarati/international recipes and ask the user to confirm portion size and oil/ghee quantities.`,
   });
 
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: blocks,
     store: false,
     response_format: {
@@ -787,7 +775,6 @@ export async function generateDietPlanAI(params: {
   reportsSummary?: string;
   foodDatabase: FoodItem[];
 }) {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
   const weeksCount = Math.max(1, Math.min(4, Math.round(params.weeksCount || 1)));
   const conditionsList = Array.from(
@@ -882,8 +869,8 @@ export async function generateDietPlanAI(params: {
     ],
   };
 
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: `You are Svayu's clinical nutrition planner for India (${params.cuisineFocus || 'Gujarati & Indian regional'} focus).
 Create a structured ${weeksCount}-WEEK personalized diet plan strictly in ${langText}.
 
@@ -1012,7 +999,7 @@ ${compactNutritionTable}`,
         ],
       },
     },
-  });
+  }, { slow: true });
 
   const parsed = answer as {
     dailyCalories: number;
@@ -1102,10 +1089,9 @@ export async function analyzeVitalsAI(params: {
   conditions: string[];
   vitals: VitalRecord[];
 }) {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: `Review these recorded personal health vitals strictly in ${langText}.
 Profile: age=${params.age ?? 'not given'}, sex=${params.sex ?? 'not given'}, conditions=${params.conditions.join(', ') || 'none listed'}.
 Vitals (latest first, up to 40): ${JSON.stringify(params.vitals.slice(0, 40))}
@@ -1152,10 +1138,9 @@ export async function generateDoctorSummaryAI(params: {
   medicinesSummary: string;
   vitalsSummary: string;
 }) {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: `Prepare a concise, structured Doctor Visit Summary strictly in ${langText}.
 Data:
 Profile: ${params.profileSummary}
@@ -1211,12 +1196,11 @@ export async function extractPrescriptionAI(params: {
   mimeType: string;
   language: Language;
 }) {
-  const ai = getAIClient();
   const cleanB64 = params.imageBase64.includes(',')
     ? params.imageBase64.split(',')[1]
     : params.imageBase64;
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: [
       { type: 'image', mime_type: params.mimeType, data: cleanB64 },
       {
@@ -1251,7 +1235,7 @@ export async function extractPrescriptionAI(params: {
         required: ['doctorName', 'medicines'],
       },
     },
-  });
+  }, { slow: true });
   const parsed = answer as {
     doctorName: string;
     medicines: Array<{
@@ -1295,7 +1279,6 @@ export async function analyzeMedicineInfoAI(params: {
   currentMedications: string[];
   trustedInformation: string;
 }): Promise<MedicineInfoAIOutput> {
-  const ai = getAIClient();
   const langText = LANG_LABEL[params.language];
   const blocks: Array<
     { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
@@ -1325,8 +1308,8 @@ CRITICAL SAFETY RULES:
 - If the image is unclear, state what is uncertain rather than guessing.`,
   });
 
-  const answer = await askForJson(ai, {
-    model: 'gemini-helium',
+  const answer = await askForJson({
+    model: TEXT_MODEL,
     input: blocks,
     store: false,
     response_format: {
@@ -1389,26 +1372,6 @@ const TTS_STYLE: Record<Language, string> = {
   hi: 'Warm, calm, respectful, clear Hindi healthcare assistant speaking gently and slowly in natural everyday Hindi',
 };
 
-// Module-scope v1beta client dedicated to Gemini 3.8 TTS
-let cachedAudioAi: GoogleGenAI | null = null;
-let cachedAudioKey = '';
-
-function getAudioAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_TTS_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
-  }
-  if (!cachedAudioAi || cachedAudioKey !== apiKey) {
-    cachedAudioAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    cachedAudioKey = apiKey;
-  }
-  return cachedAudioAi;
-}
-
 function sanitizeForSpeech(raw: string): string {
   return raw
     .replace(/\*\*/g, '')
@@ -1428,9 +1391,8 @@ export async function synthesizeSpeechAI(params: {
   if (!cleanText) {
     throw new Error('No text provided for speech synthesis.');
   }
-  const audioAi = getAudioAIClient();
-  const interaction = await audioAi.interactions.create({
-    model: 'gemini-3.8-flash-lite-tts',
+  const interaction = await askGemini({
+    model: SPEECH_MODEL,
     input: [
       {
         type: 'text',

@@ -4,7 +4,8 @@ import { HttpError } from '../utils/http.ts';
 import type { changePasswordSchema, confirmIdentitySchema } from '../validators/account.ts';
 import { addAuditLog } from './audit.ts';
 import { hashPassword, passwordMatches } from './auth.ts';
-import { forgetSessions, openSession } from './sessions.ts';
+import { sessionFor } from './accounts.ts';
+import { type Device, forgetSessions } from './sessions.ts';
 import { matchingStep, newRecoveryCodes, newSecret, twoFactorOn, useCode } from './twoFactor.ts';
 
 type Proof = z.infer<typeof confirmIdentitySchema>;
@@ -31,7 +32,7 @@ export async function confirmIdentity(userId: string, { password, code }: Proof)
 }
 
 /** Ends every session, and opens a new one for the device that asked. */
-export async function changePassword(userId: string, input: z.infer<typeof changePasswordSchema>, device: string) {
+export async function changePassword(userId: string, input: z.infer<typeof changePasswordSchema>, device: Device) {
   const { store, user } = await confirmIdentity(userId, { password: input.currentPassword, code: input.code });
   if (input.newPassword === input.currentPassword) throw new HttpError(400, 'Please choose a different password.');
   if (input.newPassword.toLowerCase() === user.email) {
@@ -42,7 +43,8 @@ export async function changePassword(userId: string, input: z.infer<typeof chang
   addAuditLog(store, user.role, user.name, 'PASSWORD_CHANGED', user.id, 'Password changed, other devices signed out', { actorId: user.id });
   await store.save();
   await forgetSessions(user.id);
-  return { token: await openSession(user, device) };
+  const { session, token } = await sessionFor(user, device);
+  return { session, token };
 }
 
 export async function endAllSessions(userId: string) {

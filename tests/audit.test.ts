@@ -4,7 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import { completeAnswer } from '../server/ai.ts';
 import { hospitalsToCSV } from '../server/csv.ts';
 import type { HospitalRecord } from '../server/types.ts';
-import { startApp, type TestApp } from './helpers.ts';
+import { ADMIN, signInAdmin, startApp, type TestApp } from './helpers.ts';
 
 // Defects found by the Phase 9 audit, so that they cannot come back
 describe('audit findings', () => {
@@ -17,7 +17,7 @@ describe('audit findings', () => {
   it('a doctor does not learn which other doctors a patient sees', async () => {
     const patient = await app.registerPatient();
     const patientId = (await app.request('GET', '/api/patient/dashboard', { token: patient.token })).body.profile.id;
-    const admin = (await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } })).body.token;
+    const admin = await signInAdmin(app);
     const tokens: string[] = [];
     for (const name of ['Doctor First', 'Doctor Second']) {
       const email = `${name.split(' ')[1].toLowerCase()}@example.com`;
@@ -70,15 +70,15 @@ describe('audit findings', () => {
 
   it('stops admin guesses that come from many addresses', async () => {
     const guess = async (i: number) => {
-      const res = await fetch(`${app.url}/api/admin/login`, {
+      const res = await fetch(`${app.url}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `10.0.0.${i}` },
-        body: JSON.stringify({ passcode: `wrong-${i}` }),
+        body: JSON.stringify({ email: ADMIN.email, password: `wrong-${i}` }),
       });
       return res.status;
     };
     const answers: number[] = [];
-    for (let i = 0; i < 105; i += 1) answers.push(await guess(i));
+    for (let i = 0; i < 12; i += 1) answers.push(await guess(i));
     assert.deepEqual([answers[0], answers.at(-1)], [401, 429]);
   });
 

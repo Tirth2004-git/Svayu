@@ -15,7 +15,7 @@ const user = (id: string): UserAccount => ({
   id,
   email: `${id}@example.com`,
   name: 'Private Name',
-  role: 'patient',
+  role: 'user',
   accountStatus: 'active',
   passwordHash: 'hash',
   passwordSalt: 'salt',
@@ -57,8 +57,8 @@ describe('database layer', () => {
 
   it('has one model for each collection, and every collection and index exists', async () => {
     const names = ALL_MODELS.map((m) => m.collection.name);
-    assert.equal(new Set(names).size, 40);
-    assert.equal(names.length, 40);
+    assert.equal(new Set(names).size, 42);
+    assert.equal(names.length, 42);
     const saved = (await mongoose.connection.db!.listCollections().toArray()).map((c) => c.name);
     for (const model of ALL_MODELS) {
       assert.ok(saved.includes(model.collection.name), model.collection.name);

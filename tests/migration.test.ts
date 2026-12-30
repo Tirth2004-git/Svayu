@@ -25,7 +25,7 @@ const user = (id: string, email: string) => ({
   id,
   email,
   name: `${id} name`,
-  role: 'patient',
+  role: 'patient', // As the old app wrote it
   accountStatus: 'active',
   createdAt: NOW,
   passwordSalt: salt,

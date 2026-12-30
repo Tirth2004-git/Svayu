@@ -13,7 +13,8 @@ server/
   routes/            One file per area of the API
   cloudinary/        Private upload, signed links, deletion
   knowledge/         Checked health information with its sources
-  ai.ts              Gemini requests
+  ai.ts              AI prompts and answer shapes
+  gemini/            Every Gemini request: keys, failover, cooldowns, retries (GEMINI_KEYS.md)
   family.ts push.ts  Family care and reminders
 scripts/             Moving the JSON file into MongoDB
 tests/

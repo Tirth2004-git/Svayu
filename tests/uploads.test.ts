@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { PDF, PNG, startFakeCloudinary } from './fakeCloudinary.ts';
-import { rawDatabase, startApp, startFakeAi, type FakeAi, type TestApp } from './helpers.ts';
+import { signInAdmin, rawDatabase, startApp, startFakeAi, type FakeAi, type TestApp } from './helpers.ts';
 
 const REPORT = {
   reportDate: '2026-12-01',
@@ -195,8 +195,7 @@ describe('private files', () => {
       token: bela,
       body: { fileBase64: PNG.toString('base64') },
     });
-    const admin = (await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } })).body
-      .token;
+    const admin = await signInAdmin(app);
     const doctor = (
       await app.request('POST', '/api/auth/register', {
         body: {

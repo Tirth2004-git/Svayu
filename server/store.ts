@@ -392,7 +392,7 @@ export function writeStore(data: StoreData): void {
 
 export function addAuditLog(
   store: StoreData,
-  actorRole: UserRole,
+  actorRole: AuditLog['actorRole'],
   actorName: string,
   action: string,
   target: string,

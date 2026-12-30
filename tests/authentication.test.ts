@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { mongo } from 'mongoose';
 import { signResetToken } from '../server/services/auth.ts';
-import { rawDatabase, startApp, type TestApp, TEST_SESSION_SECRET } from './helpers.ts';
+import { ADMIN, signInAdmin, rawDatabase, startApp, type TestApp, TEST_SESSION_SECRET } from './helpers.ts';
 
 process.env.SESSION_SECRET = TEST_SESSION_SECRET; // To make links like the server's own
 const DASHBOARD = '/api/patient/dashboard';
@@ -80,7 +80,10 @@ describe('accounts and sessions', () => {
     assert.equal(await status('GET', DASHBOARD, sign(claims)), 200);
     assert.equal(await status('GET', DASHBOARD, sign({ ...claims, exp: Date.now() - 1 })), 401);
     assert.equal(await status('GET', '/api/doctor/patients', sign({ ...claims, role: 'doctor' })), 401);
-    assert.equal(await status('GET', '/api/admin/overview', sign({ ...claims, role: 'admin' })), 401);
+    for (const role of ['admin', 'super_admin']) {
+      assert.equal(await status('GET', '/api/admin/overview', sign({ ...claims, role })), 401);
+    }
+    assert.equal(await status('GET', DASHBOARD, sign({ ...claims, role: 'patient' })), 200); // Signed in before the role was renamed
     assert.equal(await status('GET', DASHBOARD, signResetToken(claims.userId, 0)), 401);
   });
 
@@ -138,17 +141,15 @@ describe('accounts and sessions', () => {
 });
 
 describe('admin sessions', () => {
-  it('end on sign-out and when the passcode changes, and never reach patient data', async () => {
+  it('end on sign-out and when the password changes, and never reach patient data', async () => {
     const first = await startApp();
-    const enter = async (app: TestApp, passcode: string) =>
-      (await app.request('POST', '/api/admin/login', { body: { passcode } })).body.token as string;
     const overview = async (app: TestApp, token: string) =>
       (await app.request('GET', '/api/admin/overview', { token })).status;
-    const token = await enter(first, 'test-admin-passcode');
-    const signedOut = sign({ ...claimsOf(token), exp: Date.now() + 1e6 });
+    const token = await signInAdmin(first);
+    const signedOut = await signInAdmin(first); // On another device
     assert.equal(await overview(first, token), 200);
     assert.equal(await overview(first, signedOut), 200);
-    assert.equal((await first.request('POST', '/api/admin/logout', { token: signedOut })).status, 200);
+    assert.equal((await first.request('POST', '/api/auth/logout', { token: signedOut })).status, 200);
     assert.equal(await overview(first, signedOut), 401);
     const { token: patient } = await first.registerPatient();
     const { userId } = claimsOf(patient);
@@ -158,20 +159,22 @@ describe('admin sessions', () => {
     assert.equal((await first.request('GET', '/api/family/overview', { token })).status, 401);
     // Without email settings, recovery says so instead of pretending
     assert.equal((await first.request('POST', '/api/auth/forgot-password', { body: { email: 'a@example.com' } })).status, 503);
+    const { userId: adminId } = claimsOf(token);
+    const changed = await first.request('POST', '/api/auth/reset-password', { body: { token: signResetToken(adminId, 0), password: NEW_PASSWORD } });
+    assert.equal(changed.status, 200);
+    assert.equal(await overview(first, token), 401);
     await first.stop({ keepDatabase: true });
 
-    const second = await startApp({ mongoUrl: first.mongoUrl, env: { ADMIN_PASSCODE: 'another-admin-passcode' } });
+    // The bootstrap settings are still on, but never put the first password back
+    const second = await startApp({ mongoUrl: first.mongoUrl });
     try {
-      assert.equal(await overview(second, token), 401);
-      assert.equal(await overview(second, await enter(second, 'another-admin-passcode')), 200);
+      const enter = (password: string) => second.request('POST', '/api/auth/login', { body: { ...ADMIN, password } });
+      assert.equal((await enter(ADMIN.password)).status, 401);
+      assert.equal(await overview(second, (await enter(NEW_PASSWORD)).body.token), 200);
       assert.equal((await second.request('GET', DASHBOARD, { token: patient })).status, 200);
     } finally {
       await second.stop();
     }
-  });
-
-  it('a short passcode stops the server from starting in production', async () => {
-    await assert.rejects(startApp({ env: { ADMIN_PASSCODE: 'short' } }), /ADMIN_PASSCODE is shorter/);
   });
 });
 

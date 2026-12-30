@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { mongo } from 'mongoose';
-import { rawDatabase, startApp, type TestApp } from './helpers.ts';
+import { signInAdmin, rawDatabase, startApp, type TestApp } from './helpers.ts';
 
 const newId = (row: any) => (row.medicine ?? row.vital ?? row.reminder ?? row.recipe ?? row.member ?? row).id as string;
 
@@ -68,8 +68,7 @@ describe('privacy', () => {
     app = await startApp();
     await fill('asha');
     await fill('bela');
-    const admin = (await app.request('POST', '/api/admin/login', { body: { passcode: 'test-admin-passcode' } })).body
-      .token;
+    const admin = await signInAdmin(app);
     const made = await app.request('POST', '/api/auth/register', {
       body: {
         name: 'Doctor',

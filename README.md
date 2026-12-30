@@ -46,9 +46,9 @@ MONGO_URL=""                       # Required. MongoDB Atlas address, including 
 SESSION_SECRET=""                  # Required. 16+ characters; changing it signs everyone out
 HEALTH_DATA_ENCRYPTION_KEY=""      # Required. 16+ characters; keep a safe copy, data cannot be read without it
 CLOUDINARY_URL=""                  # Needed to keep original report and prescription files
-GEMINI_API_KEY=""                  # Needed for AI features
-GEMINI_TTS_API_KEY=""              # Optional; falls back to GEMINI_API_KEY
-ADMIN_PASSCODE=""                  # Needed to open the admin panel
+GEMINI_API_KEY1=""                 # Needed for AI features. Up to GEMINI_API_KEY6; see docs/GEMINI_KEYS.md
+GEMINI_TTS_API_KEY=""              # Optional; falls back to the keys above
+SVAYU_BOOTSTRAP_ADMIN_ENABLED="false" # Makes the one Super Admin; see docs/AUTHENTICATION_SECURITY.md, section 8
 APP_URL="http://localhost:3000"    # The app's own address. Links in emails use it; https:// in production
 EMAIL_PROVIDER="brevo"             # Registration codes, password resets and family invitations by email
 BREVO_API_KEY=""                   # A Brevo API key (xkeysib-...), not the SMTP key
@@ -136,7 +136,7 @@ Svayu-main/
 Full list: [docs/API.md](docs/API.md). Main routes:
 
 - **Health & Meta:** `GET /api/health`, `GET /api/meta/districts`
-- **Auth & Admin:** `/api/auth/register`, `/api/auth/login`, `/api/admin/status`, `/api/admin/claim`, `/api/admin/login`, `/api/admin/overview`, `/api/admin/hospitals/*`
+- **Auth & Admin:** `/api/auth/register`, `/api/auth/login`, `/api/admin/overview`, `/api/admin/hospitals/*`
 - **Patient:** `GET /api/patient/dashboard`, `PUT /api/patient/profile`, `DELETE /api/patient/data`
 - **AI Endpoints:** `/api/ai/assistant`, `/api/ai/tts`, `/api/ai/report-analyze`, `/api/ai/prescription-scan`, `/api/ai/medicine-info`, `/api/ai/food-analyze`, `/api/ai/diet-plan`, `/api/ai/vitals-analysis`, `/api/ai/doctor-summary`
 - **Medicines & Reports:** `/api/medicines*`, `/api/reports/:id`

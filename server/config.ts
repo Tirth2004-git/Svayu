@@ -4,6 +4,8 @@
  */
 
 import { isCloudinaryConfigured } from './cloudinary/config.ts';
+import { sessionSettingErrors } from './services/sessionPolicy.ts';
+import { geminiKeys, geminiSettingErrors, TEXT_MODEL } from './gemini/config.ts';
 
 /** Reads "Svayu <hello@example.com>" or a plain address. */
 export function parseSender(from: string): { name: string; email: string } | null {
@@ -25,6 +27,7 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
   for (const name of ['SESSION_SECRET', 'HEALTH_DATA_ENCRYPTION_KEY']) {
     if (value(name).length < 16) errors.push(`${name} is missing or shorter than 16 characters.`);
   }
+  errors.push(...sessionSettingErrors());
   const port = value('PORT');
   if (port && !(Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) < 65_536)) {
     errors.push('PORT must be a number between 1 and 65535.');
@@ -35,11 +38,9 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
   }
 
   if (!value('CLOUDINARY_URL')) warnings.push('CLOUDINARY_URL is not set: original report and prescription files are not stored.');
-  if (!value('GEMINI_API_KEY')) warnings.push('GEMINI_API_KEY is not set: AI features are switched off.');
-  if (value('ADMIN_PASSCODE') && value('ADMIN_PASSCODE').length < 12) {
-    const note = 'ADMIN_PASSCODE is shorter than 12 characters.';
-    if (process.env.NODE_ENV === 'production') errors.push(note);
-    else warnings.push(`${note} The server will not start with it in production.`);
+  errors.push(...geminiSettingErrors());
+  if (geminiKeys(TEXT_MODEL).length === 0) {
+    warnings.push('No Gemini key (GEMINI_API_KEY1 to GEMINI_API_KEY6) is set: AI features are switched off.');
   }
   if (!value('EMAIL_PROVIDER')) {
     warnings.push('EMAIL_PROVIDER is not set: new accounts are not asked to verify their email address, and forgotten passwords cannot be reset.');
@@ -63,16 +64,8 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
       errors.push('APP_URL must start with https:// in production, because password reset links use it.');
     }
   }
-  if (value('TEST_ADMIN_EMAIL') || value('TEST_ADMIN_PASSWORD_HASH')) {
-    warnings.push(
-      process.env.NODE_ENV === 'production'
-        ? 'TEST_ADMIN_ settings are ignored in production. Remove them.'
-        : 'A temporary test admin is switched on for this computer. Remove it before launch.',
-    );
-  }
-  if (!value('ADMIN_PASSCODE') && process.env.NODE_ENV === 'production') {
-    warnings.push('ADMIN_PASSCODE is not set: the admin panel cannot be opened.');
-  }
+  const unused = ['ADMIN_PASSCODE', 'TEST_ADMIN_EMAIL', 'TEST_ADMIN_PASSWORD_HASH'].filter(value);
+  if (unused.length > 0) warnings.push(`${unused.join(', ')} no longer used: the admin signs in with an account. Remove it.`);
   return { errors, warnings };
 }
 

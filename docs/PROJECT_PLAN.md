@@ -68,7 +68,7 @@ Tick a task with `[x]` when it is finished, and update the counts.
 - [ ] 30. Move the JSON data to Atlas, or start with an empty database. The file holds no accounts or health records
 - [ ] 31. Host with HTTPS, `NODE_ENV=production`, one proxy and at least 1 GB memory
 - [ ] 32. Turn on database backups, practise a restore, and store `HEALTH_DATA_ENCRYPTION_KEY` safely
-- [ ] 33. Remove the test admin: `npm run admin:test -- --remove`
+- [ ] 33. Make the Super Admin and move the saved roles (`AUTHENTICATION_SECURITY.md`, section 8). Then remove `ADMIN_PASSCODE` and the `TEST_ADMIN_` lines from `.env` and the host
 - [ ] 34. Replace the Gemini, MongoDB and Cloudinary credentials if the project folder was ever shared while `.env.example` held them
 
 ### Code improvements

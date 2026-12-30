@@ -1,5 +1,5 @@
 export type Language = 'en' | 'gu' | 'hi';
-export type UserRole = 'patient' | 'doctor' | 'admin';
+export type UserRole = 'user' | 'doctor' | 'super_admin';
 
 export type NavSection =
   | 'home'
@@ -17,6 +17,9 @@ export type NavSection =
   | 'profile'
   | 'doctor'
   | 'admin';
+
+/** Loading until the server has said whether this browser is still signed in. */
+export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 
 export interface AuthUser {
   id: string;
@@ -597,7 +600,7 @@ export interface DoctorSummaryRecord {
 export interface AuditLog {
   id: string;
   timestamp: string;
-  actorRole: UserRole;
+  actorRole: 'patient' | 'doctor' | 'admin' | 'family_member' | 'caregiver';
   actorName: string;
   action: string;
   target: string;
