@@ -9,6 +9,7 @@ import {
 import { STATUS_TEXT } from '../lib/i18n';
 import type { AuditLog, DoctorPermissions, DoctorSummaryRecord, HospitalRecord, Language, MedicalReport, MedicineItem, PatientProfile, VitalRecord } from '../types';
 import { OriginalFileButton } from './OriginalFileButton';
+import { AiUsagePanel } from './admin/AiUsagePanel';
 import { AdminDoctorsPanel } from './AdminDoctorsPanel';
 import { CsvImportDialog, type CsvPreview, type CsvRequest } from './admin/CsvImportDialog';
 import { HospitalManager } from './admin/HospitalManager';
@@ -482,6 +483,8 @@ export function AdminView({ language, onSignOut }: AccountViewProps) {
       {error && (
         <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">{error}</p>
       )}
+
+      <AiUsagePanel />
 
       <AdminDoctorsPanel />
 

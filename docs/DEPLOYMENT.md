@@ -71,8 +71,7 @@ host's log service, and set alerts for:
 | --- | --- |
 | `request_failed` | An unexpected error. `requestId` matches the `X-Request-Id` response header |
 | `database_disconnected` | MongoDB cannot be reached |
-| `ai_key_refused` | Gemini refused the key named in `key`, such as `KEY_2`. `invalid_key` stays off until the key is replaced or the server restarts, `permission` is tried again after an hour or more |
-| `ai_limit_reached` | A quota or billing limit of the Google project. AI is paused for that model |
+| `ai_request` with `outcome: failed` | One request to Gemini failed. `category` says why; see [GEMINI.md](GEMINI.md) |
 | `ai_unavailable` | A patient got no AI answer. `reason` says why |
 | `upload_not_stored`, `file_deletion_failed` | Cloudinary problems. Failed deletions are tried again every 10 minutes |
 | `family_dispatcher_failed`, `push_dispatcher_failed` | Reminders are not going out |
@@ -87,4 +86,4 @@ host's log service, and set alerts for:
   as part of this work.
 - Get legal advice on India's Digital Personal Data Protection Act, and on whether AI symptom guidance counts as a
   medical device.
-- Check your Gemini plan's data terms, because symptoms, reports and photos are sent to Google.
+- Use a Gemini project with billing (see [GEMINI.md](GEMINI.md)) and check its data terms, because symptoms, reports and photos are sent to Google.
