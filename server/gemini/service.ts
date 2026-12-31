@@ -12,13 +12,15 @@ type GeminiRequest = Interactions.InteractionCreateParams.CreateModelInteraction
 
 /** Gemini did not answer. It carries no text from Google, which could quote a patient. */
 export class AiUnavailableError extends Error {
-  constructor(
-    readonly reason: FailureCategory | 'not_configured',
-    /** Only when Google said how long to wait. */
-    readonly retryAfterMs?: number,
-  ) {
+  readonly reason: FailureCategory | 'not_configured';
+  /** Only when Google said how long to wait. */
+  readonly retryAfterMs?: number;
+
+  constructor(reason: AiUnavailableError['reason'], retryAfterMs?: number) {
     super(`The AI service is unavailable: ${reason}`);
     this.name = 'AiUnavailableError';
+    this.reason = reason;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 

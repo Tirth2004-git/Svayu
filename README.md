@@ -75,7 +75,7 @@ The Express + Vite dev server runs at **http://localhost:3000**.
 | --- | --- |
 | `bun run dev` | Start dev server (`tsx server.ts`) on port 3000 |
 | `bun run build` | Build frontend for production into `dist/` |
-| `bun run start` | Run server (`node server.ts`) |
+| `bun run start` | Run the built app (`node --import tsx server.ts`) |
 | `bun run preview` | Preview built frontend with Vite |
 | `bun run lint` | Type-check with `tsc --noEmit` |
 | `bun run test` | Run every test against a private, temporary MongoDB |
