@@ -196,22 +196,38 @@ function renew(audience: Audience): Promise<string | null> {
 // Here a 401 is about what was typed, not about a session
 const SIGN_IN_PATHS = /^\/api\/(auth\/(login|register|forgot-password|reset-password)|family\/otp\/)/;
 
+const NO_CONNECTION: Record<string, string> = {
+  en: 'Could not connect to Svayu. Check your internet connection and try again.',
+  gu: 'Svayu સાથે જોડાઈ શકાયું નહીં. તમારું ઇન્ટરનેટ તપાસીને ફરી પ્રયાસ કરો.',
+  hi: 'Svayu से जुड़ नहीं सके। अपना इंटरनेट जाँचकर फिर कोशिश करें।',
+};
+
+/** AI requests name their language, so a lost connection can be explained in it instead of in the browser's words. */
+async function send(path: string, options: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, options);
+  } catch (err) {
+    if (!(err instanceof TypeError) || !path.startsWith('/api/ai/') || typeof options.body !== 'string') throw err;
+    throw new Error(NO_CONNECTION[JSON.parse(options.body).language] ?? NO_CONNECTION.en);
+  }
+}
+
 /** Sends a request as the signed-in person. An access token that has expired is renewed, and the request sent again. */
 export async function authorizedFetch(path: string, options: RequestInit = {}, audience: Audience = 'patient'): Promise<Response> {
   const signingIn = SIGN_IN_PATHS.test(path);
   // The answer to a sign-out removes the cookie, which must not be the new one
   if (signingIn) await finishSignOuts();
   const token = signingIn ? null : tokens[audience];
-  const send = (withToken: string | null) => {
+  const sendWith = (withToken: string | null) => {
     const headers = new Headers(options.headers);
     if (withToken) headers.set('Authorization', `Bearer ${withToken}`);
-    return fetch(path, { ...options, headers });
+    return send(path, { ...options, headers });
   };
-  const res = await send(token);
+  const res = await sendWith(token);
   if (res.status !== 401 || !token) return res;
   // Another request may have renewed it already
   const next = tokens[audience] !== token ? tokens[audience] : await renew(audience);
-  return next && personOf(next) === personOf(token) ? send(next) : res;
+  return next && personOf(next) === personOf(token) ? sendWith(next) : res;
 }
 
 export async function apiFetch<T>(

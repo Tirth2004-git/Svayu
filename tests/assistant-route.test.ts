@@ -209,6 +209,7 @@ describe('symptom assistant without an AI key', () => {
   it('says the AI is not configured for an ordinary symptom', async () => {
     const res = await app.request('POST', '/api/ai/assistant', { token, body: { message: 'mild headache' } });
     assert.equal(res.status, 503);
-    assert.match(res.body.error, /not configured/);
+    assert.equal(res.body.code, 'AI_NOT_CONFIGURED');
+    assert.match(res.body.error, /switched off/);
   });
 });

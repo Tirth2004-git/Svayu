@@ -36,7 +36,7 @@ describe('one sign-in form for every account', () => {
     const { status, body } = await login(app, ' SvayuAdmin2026@Gmail.com ', ADMIN.password);
     assert.equal(status, 200);
     assert.deepEqual([body.user.role, body.user.email], ['super_admin', ADMIN.email]);
-    for (const url of [OVERVIEW, '/api/admin/doctors', '/api/admin/ai-health', '/api/admin/hospitals/export-csv']) {
+    for (const url of [OVERVIEW, '/api/admin/doctors', '/api/admin/ai-usage', '/api/admin/hospitals/export-csv']) {
       assert.equal(await statusOf(app, url, body.token), 200, url);
     }
     assert.equal(await statusOf(app, DASHBOARD, body.token), 403);
@@ -54,7 +54,7 @@ describe('one sign-in form for every account', () => {
     assert.equal(body.user.role, 'user');
     assert.equal(await statusOf(app, DASHBOARD, body.token), 200);
     for (const [method, url] of [
-      ['GET', OVERVIEW], ['GET', '/api/ADMIN/overview/'], ['GET', '/api/admin/doctors'], ['PATCH', '/api/admin/doctors/x'],
+      ['GET', OVERVIEW], ['GET', '/api/admin/ai-usage'], ['GET', '/api/ADMIN/overview/'], ['GET', '/api/admin/doctors'], ['PATCH', '/api/admin/doctors/x'],
       ['POST', '/api/admin/hospitals'], ['PUT', '/api/admin/hospitals/x'], ['DELETE', '/api/admin/hospitals/x'],
       ['DELETE', '/api/admin/hospitals/delete-all'], ['POST', '/api/admin/hospitals/bulk-csv'], ['GET', '/api/admin/hospitals/export-csv'],
     ]) {

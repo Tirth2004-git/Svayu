@@ -59,3 +59,5 @@ export const importHospitalsSchema = z.object({
   defaultVerificationStatus: z.enum(['verified', 'pending', 'unverified']).default('pending'),
   updateDuplicates: z.boolean().default(false),
 });
+
+export const aiUsageSchema = z.object({ days: z.enum(['1', '7', '30', '90']).default('30') });

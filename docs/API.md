@@ -80,7 +80,7 @@ medicines, `strength`, `typicalDose` and `reminderTimes` are always empty, becau
 
 | Method | Address |
 | --- | --- |
-| GET | `/admin/overview`, `/admin/ai-health`, `/admin/doctors`, `/admin/hospitals/sample-csv`, `/admin/hospitals/export-csv`, `/admin/hospitals/:id` |
+| GET | `/admin/overview`, `/admin/ai-usage?days=30`, `/admin/doctors`, `/admin/hospitals/sample-csv`, `/admin/hospitals/export-csv`, `/admin/hospitals/:id` |
 | PATCH | `/admin/doctors/:id`, `/admin/hospitals/:id/verify` |
 | POST | `/admin/hospitals`, `/admin/hospitals/bulk-csv`, `/admin/hospitals/bulk-csv/preview` (saves nothing) |
 | PUT | `/admin/hospitals/:id`: only the fields to change. `lat` and `lng` can be `null` |

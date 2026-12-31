@@ -1,7 +1,7 @@
 import express from 'express';
 import { SAMPLE_HOSPITAL_CSV } from '../csv.ts';
 import { requireSuperAdmin } from '../middleware/auth.ts';
-import { geminiHealth } from '../gemini/service.ts';
+import { usageSummary } from '../gemini/usage.ts';
 import { loadOverview, listDoctorAccounts, reviewDoctor } from '../services/admin.ts';
 import {
   addHospital,
@@ -18,6 +18,7 @@ import {
 import { HttpError, route } from '../utils/http.ts';
 import {
   addHospitalSchema,
+  aiUsageSchema,
   DELETE_ALL_PHRASE,
   deleteAllHospitalsSchema,
   hospitalIdSchema,
@@ -50,11 +51,13 @@ router.get(
   }),
 );
 
-// Totals only, without naming a key
+// Totals only: nothing about who asked, or what
 router.get(
-  '/admin/ai-health',
-  route(async (_req, res) => {
-    res.json(await geminiHealth());
+  '/admin/ai-usage',
+  route(async (req, res) => {
+    const parsed = aiUsageSchema.safeParse(req.query);
+    if (!parsed.success) return res.status(400).json({ error: 'Please choose 1, 7, 30 or 90 days.' });
+    res.json(await usageSummary(Number(parsed.data.days)));
   }),
 );
 

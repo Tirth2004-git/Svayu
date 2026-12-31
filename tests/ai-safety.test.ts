@@ -121,6 +121,6 @@ describe('an unsafe answer from the AI', () => {
     ai.answer = undefined;
     const res = await app.request('POST', '/api/ai/assistant', { token, body: { message: 'mild fever' } });
     assert.equal(res.status, 500);
-    assert.equal(res.body.error, 'The AI service could not answer this time. Please try again.');
+    assert.equal(res.body.error, 'Svayu AI could not answer this time. Please try again, or change your question or file. Your message is still here.');
   });
 });

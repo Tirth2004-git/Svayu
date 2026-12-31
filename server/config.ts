@@ -5,7 +5,7 @@
 
 import { isCloudinaryConfigured } from './cloudinary/config.ts';
 import { sessionSettingErrors } from './services/sessionPolicy.ts';
-import { geminiKeys, geminiSettingErrors, TEXT_MODEL } from './gemini/config.ts';
+import { checkGeminiSettings } from './gemini/config.ts';
 
 /** Reads "Svayu <hello@example.com>" or a plain address. */
 export function parseSender(from: string): { name: string; email: string } | null {
@@ -38,10 +38,9 @@ export function checkEnvironment(): { errors: string[]; warnings: string[] } {
   }
 
   if (!value('CLOUDINARY_URL')) warnings.push('CLOUDINARY_URL is not set: original report and prescription files are not stored.');
-  errors.push(...geminiSettingErrors());
-  if (geminiKeys(TEXT_MODEL).length === 0) {
-    warnings.push('No Gemini key (GEMINI_API_KEY1 to GEMINI_API_KEY6) is set: AI features are switched off.');
-  }
+  const gemini = checkGeminiSettings();
+  errors.push(...gemini.errors);
+  warnings.push(...gemini.warnings);
   if (!value('EMAIL_PROVIDER')) {
     warnings.push('EMAIL_PROVIDER is not set: new accounts are not asked to verify their email address, and forgotten passwords cannot be reset.');
   } else if (value('EMAIL_PROVIDER').toLowerCase() !== 'brevo') {
