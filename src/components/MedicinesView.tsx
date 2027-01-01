@@ -334,14 +334,17 @@ export function MedicinesView({
 
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => apiFetch<{ medicines: MedicineReference[] }>(
-      `/api/medicines/reference?q=${encodeURIComponent(refQuery)}&system=${refSystem}`
+      `/api/medicines/reference?q=${encodeURIComponent(refQuery)}&system=${refSystem}`,
+      { signal: controller.signal },
     )
       .then((res) => current && setRefList(res.medicines))
-      .catch(() => current && setError(STATUS_TEXT[language].loadFailed)), 200);
+      .catch((err) => current && err?.name !== 'AbortError' && setError(STATUS_TEXT[language].loadFailed)), 350);
     return () => {
       current = false;
       window.clearTimeout(timer);
+      controller.abort();
     };
   }, [refQuery, refSystem, language]);
 

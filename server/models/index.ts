@@ -1,4 +1,5 @@
 export { AiUsage } from './AiUsage.ts';
+export { AiQuota } from './AiQuota.ts';
 export { AuditLog } from './AuditLog.ts';
 export { DoctorGrant, DoctorSummary } from './DoctorSummary.ts';
 export { FamilyDelivery, FamilyDevice, FamilyDoseLog, FamilyMedicine, FamilyMember } from './FamilyMember.ts';

@@ -21,6 +21,13 @@ import systemRoutes from './routes/system.ts';
 import uploadRoutes from './routes/uploads.ts';
 import vitalRoutes from './routes/vitals.ts';
 import { handleErrors } from './utils/http.ts';
+import { limitAnswerWords } from './utils/wordLimit.ts';
+
+const aiResponseWordLimit: express.RequestHandler = (_req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = ((body?: unknown) => sendJson(limitAnswerWords(body))) as typeof res.json;
+  next();
+};
 
 export function createApp(): express.Express {
   const app = express();
@@ -30,7 +37,7 @@ export function createApp(): express.Express {
 
   // Who is asking is settled before a request's body is read
   app.use('/api', noStore, sameSiteOnly, apiLimit, guardApi);
-  app.use('/api/ai', aiLimit, express.json({ limit: '12mb' }), aiFileLimit); // Photos and PDFs
+  app.use('/api/ai', aiLimit, aiResponseWordLimit, express.json({ limit: '12mb' }), aiFileLimit); // Photos and PDFs
   app.use('/api/uploads', (req, res, next) => (req.method === 'POST' ? uploadLimit(req, res, next) : next()));
   app.use('/api', express.json({ limit: '3mb' }));
 

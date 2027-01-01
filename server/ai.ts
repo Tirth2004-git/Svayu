@@ -3,6 +3,7 @@ import { askGemini, SPEECH_MODEL, TEXT_MODEL } from './gemini/service.ts';
 import { isUnsafePainkiller, matchesAllergy, withholdDosesIn, withholdDosesInDiet, withholdLikelihoods } from './services/aiSafety.ts';
 import { checkedStatus } from './services/labStatus.ts';
 import { selectRelevantFoodsFromDB } from './nutritionDb.ts';
+import { limitAnswerWords } from './utils/wordLimit.ts';
 import type {
   DietPlanDay,
   DietPlanWeek,
@@ -42,11 +43,24 @@ type JsonRequest = Interactions.InteractionCreateParams.CreateModelInteractionPa
 
 /** Asks for an answer that follows the request's schema. Returns null when it is not valid JSON. */
 async function askForJson(request: JsonRequest, options?: { slow?: boolean }): Promise<unknown> {
-  const { output_text } = await askGemini(request, options);
+  const { output_text } = await askGemini(
+    {
+      ...request,
+      system_instruction: [
+        request.system_instruction,
+        'Aim for 150–200 words when the user needs a full explanation. Use fewer words when they are enough to answer safely; never pad an answer to reach 150 words. Keep the complete user-facing answer under 200 words. Give necessary information only, skip greetings, thanks, and sign-offs, and preserve essential safety advice.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    },
+    options,
+  );
   try {
     const text = (output_text ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
     const answer: unknown = JSON.parse(text);
-    return answer && typeof answer === 'object' ? completeAnswer(answer, request.response_format.schema) : null;
+    return answer && typeof answer === 'object'
+      ? limitAnswerWords(completeAnswer(answer, request.response_format.schema))
+      : null;
   } catch {
     return null;
   }

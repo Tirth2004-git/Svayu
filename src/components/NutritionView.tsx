@@ -253,13 +253,15 @@ export function NutritionView({
 
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => apiFetch<{
       foods: FoodItem[];
       totalCount: number;
       filteredCount: number;
       categories: string[];
     }>(
-      `/api/nutrition/foods?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}&dietType=${dietTypeFilter}&favOnly=${favOnly}&sort=${sort}&limit=${limit}`
+      `/api/nutrition/foods?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}&dietType=${dietTypeFilter}&favOnly=${favOnly}&sort=${sort}&limit=${limit}`,
+      { signal: controller.signal },
     )
       .then((res) => {
         if (!current) return;
@@ -270,10 +272,11 @@ export function NutritionView({
           setCategories(res.categories);
         }
       })
-      .catch(() => current && setError(STATUS_TEXT[language].loadFailed)), 200);
+      .catch((err) => current && err?.name !== 'AbortError' && setError(STATUS_TEXT[language].loadFailed)), 350);
     return () => {
       current = false;
       window.clearTimeout(timer);
+      controller.abort();
     };
   }, [q, category, dietTypeFilter, favOnly, sort, limit, dbRefreshTick, language]);
 

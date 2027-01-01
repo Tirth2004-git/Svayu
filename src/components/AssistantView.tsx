@@ -11,8 +11,6 @@ import {
   RotateCcw,
   Stethoscope,
   Upload,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -33,7 +31,7 @@ import {
 } from './assistant/conversation';
 import { detailLabels, hasDetails, type HealthDetails, NO_DETAILS } from './assistant/details';
 import { HealthDetailsPanel } from './assistant/HealthDetailsPanel';
-import { SPEAK_UI, spokenAnswer } from './assistant/spokenAnswer';
+import { spokenAnswer } from './assistant/spokenAnswer';
 import { MIC_PROBLEMS, TEXT } from './assistant/text';
 
 const NO_VOICE: VoiceNote = { phase: 'off', words: '', interim: '', sameProblem: true };
@@ -60,7 +58,6 @@ export function AssistantView({
 }) {
   const t = T[language];
   const text = TEXT[language];
-  const speakUi = SPEAK_UI[language];
 
   const [messages, setMessages] = useState<ChatItem[]>([]);
   const [topic, setTopic] = useState(0);
@@ -79,14 +76,6 @@ export function AssistantView({
   const [panelOpen, setPanelOpen] = useState(true); // Beside the conversation, on wide screens
   const [drawerOpen, setDrawerOpen] = useState(false); // Over it, on narrow ones
 
-  const [speakingMode, setSpeakingMode] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('svayu_speaking_mode');
-      return saved === null ? true : saved === '1';
-    } catch {
-      return true;
-    }
-  });
   const [audio, setAudio] = useState<{ id: number; state: 'preparing' | 'playing' } | null>(null);
 
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -95,7 +84,6 @@ export function AssistantView({
   const detailsOpener = useRef<HTMLElement | null>(null);
   const stopRec = useRef<(() => void) | null>(null);
   const voiceSession = useRef(0); // Words that arrive late from an earlier recording are ignored
-  const listening = useRef(false); // For replies that arrive while the patient is speaking
   const chat = useRef(0); // A reply to a conversation that was closed is dropped
 
   useEffect(
@@ -153,24 +141,11 @@ export function AssistantView({
       },
     });
   };
-  const toggleSpeaking = () => {
-    const next = !speakingMode;
-    setSpeakingMode(next);
-    try {
-      localStorage.setItem('svayu_speaking_mode', next ? '1' : '0');
-    } catch {
-      // storage unavailable
-    }
-    if (next) unlockTTSAudio();
-    else silence();
-  };
-
   // ---------- Speaking ----------
   const endRecording = () => {
     voiceSession.current += 1;
     stopRec.current?.();
     stopRec.current = null;
-    listening.current = false;
   };
   const record = () => {
     endRecording();
@@ -185,13 +160,11 @@ export function AssistantView({
     let heard = '';
     const finish = (problem = '') => {
       if (!current()) return;
-      listening.current = false;
       stopRec.current = null;
       voiceSession.current += 1; // Only the first ending counts
       setVoice(heard ? { phase: 'review', words: heard, interim: '', sameProblem } : NO_VOICE);
       if (problem || !heard) setError(problem || text.nothingHeard);
     };
-    listening.current = true;
     setVoice({ phase: 'listening', words: '', interim: '', sameProblem });
     stopRec.current = startVoiceCapture(
       language,
@@ -219,7 +192,6 @@ export function AssistantView({
     if (loading) return;
     const session = chat.current;
     const open = () => session === chat.current;
-    if (speakingMode) unlockTTSAudio(); // Must happen while the tap is being handled
     silence();
     setError('');
     setNotice('');
@@ -236,7 +208,6 @@ export function AssistantView({
     };
     setMessages([...past, mine]);
 
-    let reply: ChatItem | null = null;
     try {
       let pending = turn;
       if (turn.attachment?.kind === 'report') {
@@ -248,8 +219,7 @@ export function AssistantView({
         });
         onRefresh();
         if (!open()) return;
-        reply = { id: nextId(), role: 'assistant', topic: inTopic, text: report.aiExplanation, report };
-        const read = reply;
+        const read: ChatItem = { id: nextId(), role: 'assistant', topic: inTopic, text: report.aiExplanation, report };
         setMessages((all) => [...all, read]);
         history.push(...historyOf([read], inTopic, language, turn.mode));
         // The report is saved now, so sending the question again must not save it twice
@@ -265,7 +235,6 @@ export function AssistantView({
         if (answer.recordId) onRefresh();
         if (!open()) return;
         const answered: ChatItem = { id: nextId(), role: 'assistant', topic: inTopic, text: answer.reply, answer };
-        reply = answered;
         setMessages((all) => [...all, answered]);
       }
     } catch (err) {
@@ -275,8 +244,6 @@ export function AssistantView({
     } finally {
       if (open()) setLoading('');
     }
-    // Never over the patient's own voice
-    if (reply && speakingMode && !listening.current) void readAloud(reply);
   };
 
   const sendTyped = (withDetails = confirmed, detailsAlone = false) => {
@@ -387,19 +354,6 @@ export function AssistantView({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              aria-pressed={speakingMode}
-              aria-label={speakingMode ? speakUi.modeOn : speakUi.modeOff}
-              title={speakUi.modeHint}
-              onClick={toggleSpeaking}
-              className={`${HEADER_BUTTON} ${
-                speakingMode ? 'border-[#15803d]/40 bg-[#dcfce7] text-[#166534]' : 'border-[#dce6df] bg-white text-[#4b6353] hover:bg-[#f0fdf4]'
-              }`}
-            >
-              {speakingMode ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              <span className="hidden md:inline">{speakingMode ? speakUi.modeOn : speakUi.modeOff}</span>
-            </button>
             {messages.length > 0 && (
               <button
                 type="button"

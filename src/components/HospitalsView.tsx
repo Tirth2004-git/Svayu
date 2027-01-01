@@ -39,17 +39,22 @@ export function HospitalsView({
     });
     // Waits for a pause in typing, and ignores an answer that a newer search has overtaken
     let current = true;
-    const timer = window.setTimeout(() => apiFetch<{ hospitals: HospitalRecord[]; districts: string[] }>(`/api/hospitals?${params.toString()}`)
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => apiFetch<{ hospitals: HospitalRecord[]; districts: string[] }>(
+      `/api/hospitals?${params.toString()}`,
+      { signal: controller.signal },
+    )
       .then((res) => {
         if (!current) return;
         setFailed(false);
         setHospitals(res.hospitals);
         setDistricts(res.districts);
       })
-      .catch(() => current && setFailed(true)), 200);
+      .catch((err) => current && err?.name !== 'AbortError' && setFailed(true)), 350);
     return () => {
       current = false;
       window.clearTimeout(timer);
+      controller.abort();
     };
   }, [q, district, type, specialty, verifiedOnly]);
 

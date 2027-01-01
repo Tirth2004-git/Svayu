@@ -12,7 +12,7 @@ import { createMedicine, updateMedicine, changeMedicineState, removeMedicine } f
 import { ensureProfile } from '../services/patientDefaults.ts';
 import { listPrescriptions, confirmPrescription, removePrescription } from '../services/prescriptions.ts';
 import { tryStoreUpload } from '../services/uploads.ts';
-import type { PrescriptionRecord } from '../types.ts';
+import type { MedicineReference, PrescriptionRecord } from '../types.ts';
 import { detectFileType, fromBase64 } from '../utils/fileType.ts';
 import { route } from '../utils/http.ts';
 import { makeId } from '../utils/ids.ts';
@@ -21,6 +21,16 @@ import { createMedicineSchema, updateMedicineSchema, changeMedicineStateSchema, 
 const router = express.Router();
 export default router;
 
+let referenceCache: { medicines: MedicineReference[]; loadedAt: number } | null = null;
+const REFERENCE_CACHE_MS = 5 * 60_000;
+
+async function medicineReferences() {
+  if (!referenceCache || Date.now() - referenceCache.loadedAt > REFERENCE_CACHE_MS) {
+    referenceCache = { medicines: await findRecords('medicineReference', {}), loadedAt: Date.now() };
+  }
+  return referenceCache.medicines;
+}
+
 router.get(
   '/medicines/reference',
   route(async (req, res) => {
@@ -28,7 +38,7 @@ router.get(
       .toLowerCase()
       .trim();
     const system = String(req.query.system || 'all');
-    const items = (await findRecords('medicineReference', {})).filter((m) => {
+    const items = (await medicineReferences()).filter((m) => {
       const matchSys = system === 'all' || m.system === system;
       const matchQ =
         !q ||

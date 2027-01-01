@@ -20,6 +20,15 @@ interface AiUsage {
   totals: Numbers;
   models: Array<Numbers & { model: string }>;
   failures: Array<{ category: string; requests: number; lastAt: string }>;
+  recent: Array<{
+    at: string;
+    model: string;
+    ok: boolean;
+    ms: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    costUsd?: number;
+  }>;
 }
 
 const PERIODS = [
@@ -50,13 +59,19 @@ const LINKS = [
   ['API status', 'https://aistudio.google.com/status'],
 ] as const;
 
-const whole = (n: number) => n.toLocaleString('en-IN');
+const whole = (n?: number | null) => Number(n ?? 0).toLocaleString('en-IN');
 const seconds = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);
 /** An amount without a known price is not shown as free. */
-function cost({ costUsd, successful, withoutCost }: Numbers) {
-  if (successful > 0 && withoutCost === successful) return 'Not known';
-  return costUsd > 0 && costUsd < 0.01 ? '< $0.01' : `$${costUsd.toFixed(2)}`;
+function cost({ costUsd, successful, withoutCost }: Partial<Numbers>) {
+  if ((successful ?? 0) > 0 && withoutCost === successful) return 'Not known';
+  const amount = Number(costUsd ?? 0);
+  return amount > 0 && amount < 0.01 ? '< $0.01' : `$${amount.toFixed(2)}`;
 }
+const singleCost = (amount?: number) => {
+  if (amount === undefined || !Number.isFinite(amount)) return 'Not known';
+  if (amount > 0 && amount < 0.0001) return '< $0.0001';
+  return `$${amount.toFixed(6)}`;
+};
 
 /** What the app itself has counted. It never shows a remaining quota, because Google does not tell the app. */
 export function AiUsagePanel() {
@@ -85,6 +100,8 @@ export function AiUsagePanel() {
   }, [days]);
 
   const totals = usage?.totals;
+  const failures = usage?.failures ?? [];
+  const recent = usage?.recent ?? [];
   const tiles = totals && [
     ['Requests', whole(totals.requests)],
     ['Successful', whole(totals.successful)],
@@ -174,11 +191,11 @@ export function AiUsagePanel() {
             </p>
           )}
 
-          {usage.failures.length > 0 && (
+          {failures.length > 0 && (
             <div>
               <h3 className="text-sm font-semibold text-[#0e3a20]">Why requests failed</h3>
               <ul className="mt-2 space-y-2 text-sm">
-                {usage.failures.map((f) => {
+                {failures.map((f) => {
                   const [reason, whatToDo] = REASONS[f.category] ?? REASONS.unknown;
                   return (
                     <li key={f.category}>
@@ -188,6 +205,33 @@ export function AiUsagePanel() {
                   );
                 })}
               </ul>
+            </div>
+          )}
+
+          {recent.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm whitespace-nowrap">
+                <caption className="text-left text-sm font-semibold text-[#0e3a20] pb-2">Recent request cost estimates</caption>
+                <thead className="text-xs text-[#4b6353]">
+                  <tr className="border-b border-[#dce6df]">
+                    {['Time', 'Model', 'Result', 'Input tokens', 'Output tokens', 'Cost'].map((h, i) => (
+                      <th key={h} scope="col" className={`${i < 2 ? 'text-left pr-4' : 'text-right pl-4'} font-medium py-2`}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="tabular-nums">
+                  {recent.map((r, i) => (
+                    <tr key={`${r.at}-${i}`} className="border-b border-[#eef4f0]">
+                      <td className="py-2 pr-4">{new Date(r.at).toLocaleString('en-IN')}</td>
+                      <th scope="row" className="text-left font-medium py-2 pr-4">{r.model}</th>
+                      <td className={`text-right py-2 pl-4 ${r.ok ? 'text-[#166534]' : 'text-red-700'}`}>{r.ok ? 'Success' : 'Failed'}</td>
+                      <td className="text-right py-2 pl-4">{whole(r.inputTokens ?? 0)}</td>
+                      <td className="text-right py-2 pl-4">{whole(r.outputTokens ?? 0)}</td>
+                      <td className="text-right py-2 pl-4">{singleCost(r.costUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
 

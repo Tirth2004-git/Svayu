@@ -53,7 +53,10 @@ patients' data through a project without billing.
 | Refused or unreadable | `AI_FAILED` | 500 |
 
 - The message is in the language of the request. `retryAfter` is there only when Google gave a waiting time.
-- After an outage or a lost connection the same request is sent once more. After any other failure it is not.
+- Each signed-in user can make at most five Gemini requests per India calendar day. Requests are serialized per user,
+  and every provider attempt counts, including a failed one. The server never retries a Gemini request.
+- Assistant speech only makes a separate Gemini request when a patient presses "Read aloud" on an answer.
+- AI answers aim for 150–200 words when the explanation needs it, stay shorter when that is enough, and are capped at 200 words and 1,536 output tokens. Long plans may therefore contain fewer details.
 - One try takes at most `GEMINI_REQUEST_TIMEOUT_MS`, and three times that for photos of symptoms, reports, prescriptions and diet plans.
 - The chat keeps a message that failed, with buttons to send or edit it. It is gone when the page is closed.
 

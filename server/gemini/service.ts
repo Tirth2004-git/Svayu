@@ -1,18 +1,21 @@
 import { GoogleGenAI, type Interactions } from '@google/genai';
 import { logger } from '../utils/logger.ts';
-import { currentRequestId } from '../utils/requestContext.ts';
+import { currentRequestId, currentUserId } from '../utils/requestContext.ts';
 import { geminiKey, requestTimeoutMs } from './config.ts';
 import { classifyFailure, type FailureCategory } from './failures.ts';
 import type { Tokens } from './pricing.ts';
-import { recordUsage } from './usage.ts';
+import { DAILY_GEMINI_LIMIT, recordUsage, releaseDailyRequest, reserveDailyRequest } from './usage.ts';
 
 export { SPEECH_MODEL, TEXT_MODEL } from './config.ts';
 
 type GeminiRequest = Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming & { model: string };
 
+/** Covers parallel calls even when a long request crosses the India-local midnight boundary. */
+const inFlightUsers = new Set<string>();
+
 /** Gemini did not answer. It carries no text from Google, which could quote a patient. */
 export class AiUnavailableError extends Error {
-  readonly reason: FailureCategory | 'not_configured';
+  readonly reason: FailureCategory | 'not_configured' | 'daily_limit' | 'busy';
   /** Only when Google said how long to wait. */
   readonly retryAfterMs?: number;
 
@@ -26,11 +29,6 @@ export class AiUnavailableError extends Error {
 
 /** Long answers, such as a weekly plan, and files that have to be read. */
 const SLOW_FACTOR = 3;
-/** One more try after a short outage. Never after a limit, which more requests would only make worse. */
-const RETRY_ONCE = new Set<FailureCategory>(['server_error', 'network']);
-const RETRY_WAIT_MS = 1000;
-const LONGEST_RETRY_WAIT_MS = 5000;
-
 let client: { key: string; ai: GoogleGenAI } | undefined;
 
 function gemini(): GoogleGenAI {
@@ -59,13 +57,37 @@ export async function askGemini(request: GeminiRequest, { slow = false } = {}) {
   const ai = gemini();
   const { model } = request;
   const timeout = requestTimeoutMs() * (slow ? SLOW_FACTOR : 1);
+  const userId = currentUserId();
+  if (userId && inFlightUsers.has(userId)) throw new AiUnavailableError('busy', 1000);
+  if (userId) inFlightUsers.add(userId);
+  let quotaDay: string | undefined;
+  let leaseId: string | undefined;
 
-  for (let attempt = 1; ; attempt += 1) {
+  try {
+    // Routes are authenticated before reaching here. Direct internal callers without an HTTP user
+    // context (such as maintenance code) do not consume a patient's quota.
+    if (userId) {
+      const reservation = await reserveDailyRequest(userId, timeout + 30_000);
+      if (reservation.status !== 'reserved') throw new AiUnavailableError(reservation.status, 1000);
+      quotaDay = reservation.day;
+      leaseId = reservation.leaseId;
+    }
+
     const startedAt = Date.now();
-    const log = { requestId: currentRequestId(), model, attempt };
+    const log = { requestId: currentRequestId(), model };
     let tokens: Tokens | undefined;
+    const limitedRequest = request.response_format?.type === 'audio'
+      ? request
+      : {
+          ...request,
+          generation_config: {
+            ...request.generation_config,
+            max_output_tokens: Math.min(request.generation_config?.max_output_tokens ?? 1536, 1536),
+          },
+        };
     try {
-      const answer = await ai.interactions.create(request, { timeout, maxRetries: 0 }); // Repeated below, where it is counted
+      // Exactly one outbound attempt. Provider or network failures are returned without retrying.
+      const answer = await ai.interactions.create(limitedRequest, { timeout, maxRetries: 0 });
       tokens = tokensOf(answer.usage);
       if (answer.status === 'failed') throw Object.assign(new Error('The interaction failed'), { status: 500 });
       const ms = Date.now() - startedAt;
@@ -78,11 +100,12 @@ export async function askGemini(request: GeminiRequest, { slow = false } = {}) {
       const ms = Date.now() - startedAt;
       logger.warn('ai_request', { ...log, outcome: 'failed', category, status, providerCode, quotaId, ms });
       await recordUsage({ model, startedAt, ms, tokens, failure });
-      const wait = retryAfterMs ?? RETRY_WAIT_MS;
-      if (attempt > 1 || !RETRY_ONCE.has(category) || wait > LONGEST_RETRY_WAIT_MS) {
-        throw new AiUnavailableError(category, retryAfterMs);
-      }
-      await new Promise((resolve) => setTimeout(resolve, wait));
+      throw new AiUnavailableError(category, retryAfterMs);
     }
+  } finally {
+    if (userId && quotaDay && leaseId) await releaseDailyRequest(userId, quotaDay, leaseId).catch(() => {});
+    if (userId) inFlightUsers.delete(userId);
   }
 }
+
+export { DAILY_GEMINI_LIMIT };

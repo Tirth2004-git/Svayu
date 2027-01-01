@@ -267,19 +267,25 @@ export function ManualWeeklyBuilder({
   useEffect(() => {
     if (!isPickerOpen) return;
     let alive = true;
-    setPickerLoading(true);
-    apiFetch<{ foods: FoodItem[] }>(
-      `/api/nutrition/foods?q=${encodeURIComponent(searchQ)}&dietType=${pickerDiet}&favOnly=${pickerFavOnly}&sort=name&limit=40`
-    )
-      .then((res) => {
-        if (alive) setPickerFoods(res.foods);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (alive) setPickerLoading(false);
-      });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setPickerLoading(true);
+      apiFetch<{ foods: FoodItem[] }>(
+        `/api/nutrition/foods?q=${encodeURIComponent(searchQ)}&dietType=${pickerDiet}&favOnly=${pickerFavOnly}&sort=name&limit=40`,
+        { signal: controller.signal },
+      )
+        .then((res) => {
+          if (alive) setPickerFoods(res.foods);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (alive) setPickerLoading(false);
+        });
+    }, 350);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [isPickerOpen, searchQ, pickerDiet, pickerFavOnly]);
 

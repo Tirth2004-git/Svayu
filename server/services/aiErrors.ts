@@ -53,6 +53,24 @@ const PROBLEMS: Record<AiUnavailableError['reason'], Problem> = {
       hi: 'Svayu AI की उपयोग सीमा अभी पूरी हो गई है। कृपया बाद में फिर कोशिश करें।',
     },
   },
+  daily_limit: {
+    status: 429,
+    code: 'AI_DAILY_LIMIT',
+    text: {
+      en: 'You have used all 5 AI requests for today. Your limit resets at midnight India time.',
+      gu: 'આજની તમારી 5 AI વિનંતીઓ પૂરી થઈ ગઈ છે. મર્યાદા ભારતીય સમય મુજબ મધ્યરાત્રિએ ફરી શરૂ થશે.',
+      hi: 'आज की आपकी 5 AI रिक्वेस्ट पूरी हो गई हैं। सीमा भारतीय समय के अनुसार आधी रात को फिर शुरू होगी।',
+    },
+  },
+  busy: {
+    status: 429,
+    code: 'AI_REQUEST_IN_PROGRESS',
+    text: {
+      en: 'An AI request is already running. Please wait for it to finish.',
+      gu: 'AI વિનંતી ચાલુ છે. પૂરી થાય ત્યાં સુધી રાહ જુઓ.',
+      hi: 'एक AI अनुरोध चल रहा है। उसके पूरा होने तक प्रतीक्षा करें।',
+    },
+  },
   network: {
     status: 503,
     code: 'AI_NETWORK',

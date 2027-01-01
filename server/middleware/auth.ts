@@ -2,6 +2,7 @@ import type { Request, RequestHandler } from 'express';
 import { accountOf } from '../services/accounts.ts';
 import type { UserRole } from '../types.ts';
 import { route } from '../utils/http.ts';
+import { setCurrentUserId } from '../utils/requestContext.ts';
 
 declare global {
   namespace Express {
@@ -67,6 +68,7 @@ export const requireAuth: RequestHandler = (req, res, next) =>
   route(async () => {
     req.account = await resolveAccount(req);
     if (!req.account) return res.status(401).json(SIGN_IN);
+    setCurrentUserId(req.account.userId);
     next();
   })(req, res, next);
 
